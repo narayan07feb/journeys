@@ -19,13 +19,15 @@ def _done(out: bytes | str = b"", rc: int = 0) -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess([], rc, out.encode() if isinstance(out, str) else out, b"")
 
 
-
 _SR_ESCAPE = re.compile(r'\\(?:[0btnfre"\\ /]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})')
 
 
 def speedrun_refuses(flow: str) -> str:
     """What real Speedrun's YAML reader (host/yaml.odin) does not read as PyYAML does, so the sim refuses
-    it too: a line break other than \\n, a blank line (it ends a quoted text), an escape it does not know."""
+    it too: a line break other than \\n, a blank line (it ends a quoted text), an escape it does not know, and
+    @<digit> (`speedrun do` swaps it for a look ref before reading; the sim refuses it even in quotes)."""
+    if re.search(r"@\d", flow):
+        return "No element @N: refs come from speedrun look"
     if any(c in flow for c in "\r\x85\u2028\u2029"):
         return "a line break Speedrun does not read"
     if any(not ln.strip() for ln in flow.rstrip("\n").split("\n")):

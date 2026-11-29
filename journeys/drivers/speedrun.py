@@ -25,34 +25,40 @@ _ESC = re.compile(r'\\(.)')
 
 class _FlowDumper(_Dumper):
     """Speedrun's own YAML reader ends a quoted text at a line break and reads only the escapes
-    0 b t n f r e " \\ (and \\x, \\u): a text with any character that is not printable goes in double
+    0 b t n f r e " \\ (and \\x, \\u, \\U): a text with any character that is not printable goes in double
     quotes on one line, each such character as one of those escapes."""
     ESCAPE_REPLACEMENTS = {c: e for c, e in _Dumper.ESCAPE_REPLACEMENTS.items() if e in '0btnfre"\\'}
 
+    def ignore_aliases(self, data):  # Speedrun refuses anchors and aliases
+        return True
 
-_FlowDumper.add_representer(str, lambda d, v: d.represent_scalar("tag:yaml.org,2002:str", v,
-                                                                 style=None if v.isprintable() else '"'))
+
+_REF = re.compile(r"@(?=\d)")  # `speedrun do` swaps @<digits> outside quotes for a look ref, before reading the YAML
+_FlowDumper.add_representer(str, lambda d, v: d.represent_scalar(
+    "tag:yaml.org,2002:str", v, style=None if v.isprintable() and not _REF.search(v) else '"'))
 
 
-def _texts(x):
+def _check(x) -> None:
     if isinstance(x, str):
-        yield x
+        if half := next((c for c in x if "\ud800" <= c <= "\udfff"), None):
+            raise ValueError(f"{x!r}: Speedrun cannot take a UTF-16 surrogate (U+{ord(half):04X})")
     elif isinstance(x, dict):
         for k, v in x.items():
-            yield from _texts(k)
-            yield from _texts(v)
+            if not (isinstance(k, str) and k.isprintable() and 0 < len(k) < 128 and not _REF.search(k)):
+                raise ValueError(f"{k!r}: not a command or field name Speedrun can read")
+            _check(v)
     elif isinstance(x, list):
         for v in x:
-            yield from _texts(v)
+            _check(v)
 
 
 def flow(commands: list) -> str:
-    """The flow text for `speedrun do`, read back unchanged by Speedrun's reader. ValueError for a text
-    with a lone UTF-16 half, which no UTF-8 flow can carry."""
-    for t in _texts(commands):
-        if half := next((c for c in t if "\ud800" <= c <= "\udfff"), None):
-            raise ValueError(f"{t!r}: Speedrun cannot take a lone UTF-16 half (U+{ord(half):04X})")
-    return yaml.dump(commands, Dumper=_FlowDumper, sort_keys=False, allow_unicode=True, width=math.inf)
+    """The flow text for `speedrun do`, read back unchanged by Speedrun: ASCII only (any locale), one line per
+    text, and no @<digit> it would take for a look ref (as \\x40 in double quotes). ValueError for a text with
+    a UTF-16 surrogate, which no flow can carry, and for a key that is not a plain name."""
+    _check(commands)
+    text = yaml.dump(commands, Dumper=_FlowDumper, sort_keys=False, allow_unicode=False, width=math.inf)
+    return _REF.sub(r"\\x40", text)  # every @<digit> is in a double-quoted text, where \x40 reads as @
 
 
 def _unquote(s: str) -> str:

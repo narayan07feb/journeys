@@ -175,7 +175,8 @@ def test_an_unreadable_device_is_not_a_safe_one(tmp_path, monkeypatch):
 
 
 # Each line read back unchanged by Speedrun v0.4.14's own YAML reader (host/yaml.odin, built and run on the Mac);
-# it ends a quoted text at a line break and reads only the escapes 0 b t n f r e " \\ / space x u U.
+# it ends a quoted text at a line break and reads only the escapes 0 b t n f r e " \\ / space x u U, and
+# `speedrun do` swaps any @<digit> outside quotes for a look ref before reading (host/session.odin resolve_refs).
 SPEEDRUN_READS = {
     "a" + chr(0x85) + "b": 'text: "a\\x85b"',
     "a" + chr(7) + "b": 'text: "a\\x07b"',
@@ -187,7 +188,13 @@ SPEEDRUN_READS = {
     "ab\n": 'text: "ab\\n"',
     "a\tb": 'text: "a\\tb"',
     "a\r\nb": 'text: "a\\r\\nb"',
-    "a" + chr(0xA0) + "b": 'text: "a' + chr(0xA0) + 'b"',
+    "a" + chr(0xA0) + "b": 'text: "a\\xA0b"',
+    "Caf" + chr(0xE9): 'text: "Caf\\xE9"',
+    "a" + chr(0x1F600) + "b": 'text: "a\\U0001F600b"',
+    "user@2x.png": 'text: "user\\x402x.png"',
+    "it's @3": 'text: "it\'s \\x403"',
+    'a"@2\n': 'text: "a\\"\\x402\\n"',
+    "a@b": "text: a@b",
     "a\\Nb": "text: a\\Nb",
     "Settings": "text: Settings",
     "": "text: \'\'",
@@ -206,7 +213,9 @@ def test_the_sim_refuses_what_speedrun_refuses():
     """The shared dump (Maestro reads it fine) writes these the way Speedrun's reader refuses or misreads."""
     for text in ("a" + chr(0x85) + "b", "a" + chr(7) + "b", "a" + chr(0x0B) + "b", "a\nb", "a" + chr(0x2028) + "b"):
         assert speedrun_refuses(dump([{"tapOn": {"text": text}}])), repr(text)
-    assert speedrun_refuses('- tapOn:\n    text: "a\\\\\\Nb"\n') and not speedrun_refuses('- tapOn:\n    text: "a\\\\Nb"\n')
+    assert speedrun_refuses('- tapOn:\n    text: "a\\\\\\Nb"\n')
+    assert not speedrun_refuses('- tapOn:\n    text: "a\\\\Nb"\n')
+    assert speedrun_refuses("- tapOn:\n    text: user@2x.png\n")
 
 
 def test_a_lone_utf16_half_is_refused_before_speedrun_runs(tmp_path):
@@ -216,3 +225,25 @@ def test_a_lone_utf16_half_is_refused_before_speedrun_runs(tmp_path):
     d = SpeedrunDriver(str(stub), tmp_path / "srhome")
     res = d.do([{"tapOn": {"text": "a" + chr(0xD800) + "b"}}])
     assert not res.ok and "U+D800" in res.message and not (tmp_path / "ran").exists()
+
+
+def test_flow_writes_no_anchor_and_refuses_a_key_speedrun_cannot_read():
+    tap = {"tapOn": {"text": "x"}}
+    assert flow([tap, tap]) == "- tapOn:\n    text: x\n- tapOn:\n    text: x\n"
+    for key in ("a\nb", "", "k" * 128, "@2"):
+        with pytest.raises(ValueError, match="not a command or field name"):
+            flow([{"tapOn": {key: "x"}}])
+
+
+def test_a_typed_emoji_written_as_two_utf16_halves_is_one_character():
+    from journeys.actions import to_commands
+    cmd, = to_commands([{"type": yaml.safe_load('"\\uD83D\\uDE00"')}])
+    assert cmd == {"inputText": chr(0x1F600)} and flow([cmd]) == '- inputText: "\\U0001F600"\n'
+
+
+def test_the_sim_speedrun_do_fails_a_flow_speedrun_refuses(tmp_path):
+    from phone_sim import Phone
+    app = {"app": "com.example.app", "start": "HOME", "screens": {"HOME": {"elements": [
+        {"kind": "Button", "text": "user@2x.png"}]}}}
+    res = Phone(app).speedrun("do", "-", stdin="- tapOn:\n    text: user@2x.png\n")
+    assert res.returncode == 1 and "No element @N" in res.stderr

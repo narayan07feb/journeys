@@ -132,7 +132,7 @@ def to_command(action):
     if word == "type":
         if not isinstance(arg, str) or arg == "":
             raise ActionError(f"type takes a non-empty text, not {arg!r}" + ("" if arg in ("", None) else f"; {QUOTE}"))
-        return {"inputText": arg}
+        return {"inputText": join_pairs(arg)}  # as tap: "\uD83D\uDE00" is one emoji
     if word == "erase":
         if not isinstance(arg, int) or isinstance(arg, bool) or not 1 <= arg <= 1000:
             raise ActionError(f"erase takes a number of characters from 1 to 1000, not {arg!r}")
