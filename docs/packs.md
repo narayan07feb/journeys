@@ -50,6 +50,7 @@ tap_all:
   deny: [{text: "/(?i)delete account/"}, {id: logout_button}]   # never tapped (rules as for screens);
                                     # a text rule also reads the id's name (delete_account, btnDelete);
                                     # an element with the same text or id as a denied one is skipped too;
+                                    # speedrun driver: not for an id two views share (README, below the driver table);
                                     # rule values are quoted text, and a broken
                                     # rule stops tap-all until validate passes
 ```
@@ -109,7 +110,7 @@ screens:
     title: Checkout
     match:
       all:  [{text: "Checkout"}]                 # every rule must match an element
-      any:  [{id: pay_button}, {text: "Pay"}]    # at least one, when given
+      any:  [{id: pay_button}, {text: "Pay"}]    # at least one, when given (speedrun: not a shared id)
       none: [{text: "Your cart is empty"}]       # none may match
 ```
 
@@ -148,7 +149,8 @@ An id matches by its name: `{id: login}` matches `login`, `com.example:id/login`
 `home/login`. With a package, `{id: com.example:id/login}` also needs the package to agree when the
 screen shows one, so it skips `com.other:id/login` (on Maestro it needs the whole resource-id, so it also
 skips a view that shows only `login`). The drivers show each element's whole resource-id
-in `look` (Speedrun: as `speedrun look` prints it), and map rules check a package the same way.
+in `look` (Speedrun: as `speedrun look` prints it, so not an id two views share: README, below the
+driver table), and map rules check a package the same way.
 Selectors Journeys writes (proposals, `tap-all`) use the name, so they stay right in a build whose
 package differs; use the index when two packages share a name (an index counts matches in the order the
 driver lists them; a driver that lists them in another order picks another view). They use no id when Maestro would read
