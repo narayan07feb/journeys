@@ -55,7 +55,7 @@ def speedrun_refuses(flow: str) -> str:
     try:
         speedrun_reads(yaml.safe_load(flow))
     except _RunsScript as e:
-        return f"{e.args[0]!r}: Speedrun would run its ${{...}} as JavaScript"
+        return f"{e.args[0]!r}: Speedrun would run its ${{...}} as JavaScript (or drop a blank one)"
     return ""
 
 
@@ -207,7 +207,7 @@ class Phone:
             try:
                 cmds = speedrun_reads(yaml.safe_load(flow), log_line=False)
             except _RunsScript as e:
-                why = f"{e.args[0]!r}: Maestro would run its ${{...}} as JavaScript"
+                why = f"{e.args[0]!r}: Maestro would run its ${{...}} as JavaScript (or drop a blank one)"
                 return subprocess.CompletedProcess(args, 1, "", why)
             for c in cmds:  # one at a time: an id resolves on the screen its command sees
                 res = self.app.do([_as_maestro_matches(c, self.app.look().elements)])

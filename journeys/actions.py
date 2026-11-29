@@ -24,16 +24,17 @@ _META = re.compile(f"([{META}])")
 # Maestro and Speedrun run ${...} in a flow text as JavaScript when a } comes before the next $ (Maestro
 # Env.evaluateScripts, Speedrun host/runner.odin eval), and keep \${...} as text without its \
 SCRIPT = re.compile(r"\$\{(?=[^$]*\})")
+ESCAPED_SCRIPT = re.compile(r"(?<=\\)\$\{(?=[^$]*\})")  # one already written as \${...}: the tool drops that \
 
 
-def keep_scripts(x):
-    """Each text in x with a \\ before each ${ the tool would run, so it reads the text as written."""
+def keep_scripts(x, pattern=SCRIPT):
+    """Each text in x with a \\ before each ${ the tool would run or unescape, so it reads the text as written."""
     if isinstance(x, str):
-        return SCRIPT.sub(r"\\${", x)
+        return pattern.sub(r"\\${", x)
     if isinstance(x, dict):
-        return {k: keep_scripts(v) for k, v in x.items()}
+        return {k: keep_scripts(v, pattern) for k, v in x.items()}
     if isinstance(x, (list, tuple)):
-        return [keep_scripts(v) for v in x]
+        return [keep_scripts(v, pattern) for v in x]
     return x
 
 

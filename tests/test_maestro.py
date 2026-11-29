@@ -63,3 +63,27 @@ def test_the_export_keeps_dollar_name_for_maestro():
     pack = Pack.load(Path(__file__).parent.parent / "examples" / "settings-pack")
     flow, notes = export(pack, pack.journeys["search-settings"])
     assert "\n- inputText: ${DEMO_SEARCH}\n" in flow and any("as JavaScript" in n for n in notes)
+
+
+def test_the_sim_evaluates_no_log_line_for_maestro():
+    """Maestro evaluates each field only (Env.evaluateScripts); Speedrun also evaluates "text", id: id."""
+    from phone_sim import _RunsScript, speedrun_reads
+    flow = [{"tapOn": {"text": "${a", "id": "}"}}]
+    assert speedrun_reads(flow, log_line=False) == flow
+    with pytest.raises(_RunsScript):
+        speedrun_reads(flow)
+
+
+def test_the_export_keeps_an_escaped_dollar_brace_as_written(pack_dir):
+    """Maestro drops the \\ of \\${...}: the export doubles it, so /a\\${2}/ still matches "a$$"."""
+    from journeys.formats.maestro import export
+    from journeys.pack import Pack
+    from phone_sim import speedrun_reads
+    (pack_dir / "journeys" / "esc.yaml").write_text('- name: esc\n  steps:\n    - expect: SETTINGS-HOME\n'
+                                                    '    - do: [{tap: "/a\\\\${2}/"}]\n    - input: "\\\\${a b}"\n')
+    pack = Pack.load(pack_dir)
+    flow, notes = export(pack, pack.journeys["esc"])
+    assert "\n- tapOn: (?-ims)a\\\\${2}\n" in flow and "\n- inputText: \\\\${a b}\n" in flow
+    assert not any("as JavaScript" in n for n in notes)
+    sent = speedrun_reads(yaml.safe_load(flow.split("---\n", 1)[1]), log_line=False)
+    assert {"tapOn": "(?-ims)a\\${2}"} in sent and {"inputText": "\\${a b}"} in sent

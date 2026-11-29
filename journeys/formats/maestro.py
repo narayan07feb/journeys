@@ -10,7 +10,8 @@ from pathlib import Path
 
 import yaml
 
-from ..actions import KEYS, META, ActionError, from_selector, one_line, to_command, to_selector
+from ..actions import (ESCAPED_SCRIPT, KEYS, META, ActionError, from_selector, keep_scripts, one_line, to_command,
+                       to_selector)
 from ..drivers.maestro import SAME, dump, to_maestro
 from ..journey import Journey
 from ..pack import Pack
@@ -24,10 +25,11 @@ def export(pack: Pack, j: Journey) -> tuple[str, list[str]]:
     shared = journey_commands(pack, j, "Maestro", notes)
     cmds = [to_maestro(c) for c in shared]
     notes += notes_for(shared, JAVA)
-    if "${" in yaml.safe_dump(cmds):
+    cmds = keep_scripts(cmds, ESCAPED_SCRIPT)  # \${...} (a regex's \${2}) as written; ${NAME} stays Maestro's variable
+    if re.search(r"(?<!\\)\$\{", yaml.safe_dump(cmds)):
         notes.append("a step uses ${NAME}: Maestro runs each ${...} as JavaScript, where NAME is the value you give "
                      "with -e NAME=...; or replace it in the flow")
-    body = dump(cmds)  # no keep_scripts (as the driver's flow_text has): here ${NAME} is Maestro's variable
+    body = dump(cmds)
     return f"# Exported from Journeys journey {j.name} (pack {one_line(pack.name)}).\nappId: {pack.app}\n---\n{body}", notes
 
 
