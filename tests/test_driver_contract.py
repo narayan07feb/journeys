@@ -411,7 +411,8 @@ def test_speedrun_look_lists_no_text_without_a_label_or_naming_id(tmp_path):
     app = {"app": "a.b", "start": "H", "screens": {"H": {"elements": [
         {"kind": "Text", "text": "", "id": "a.b:id/lbl"}, {"kind": "Text", "text": "", "id": "a.b:id/lbl"},
         {"kind": "Text", "text": "", "id": "a.b:id/one"}, {"kind": "Text", "text": "", "id": "badge"},
-        {"kind": "Text", "text": "Hi"}]}}}
+        {"kind": "Text", "text": "Hi"}, {"kind": "Button", "text": "Go", "id": "a.b:id/one"}]}}}
     d = hooked("speedrun", Phone(app), tmp_path)
     d.start("a.b", "emulator-5554")
-    assert d.do(["launchApp"]).ok and [(e.text, e.id) for e in d.look().elements] == [("", "badge"), ("Hi", "")]
+    assert d.do(["launchApp"]).ok  # a dropped Text still counts: the Button's id is shared, so not shown
+    assert [(e.text, e.id) for e in d.look().elements] == [("", "badge"), ("Hi", ""), ("Go", "")]
