@@ -46,17 +46,17 @@ def escape(text: str) -> str:
     return _META.sub(r"\\\1", text)
 
 
-class _Dumper(yaml.SafeDumper):
+class Dumper(yaml.SafeDumper):
     """PyYAML writes U+0085 (NEL) raw and reads it back as a line break: quote such a text (it becomes \\N)."""
 
 
-_Dumper.add_representer(str, lambda d, v: d.represent_scalar("tag:yaml.org,2002:str", v,
+Dumper.add_representer(str, lambda d, v: d.represent_scalar("tag:yaml.org,2002:str", v,
                                                              style='"' if "\x85" in v else None))
 
 
 def dump(data, **kw) -> str:
     """YAML Journeys writes (flows, drafts, map proposals), with every text read back unchanged."""
-    return yaml.dump(data, Dumper=_Dumper, sort_keys=False, allow_unicode=True, **kw)
+    return yaml.dump(data, Dumper=Dumper, sort_keys=False, allow_unicode=True, **kw)
 
 
 def one_line(text) -> str:

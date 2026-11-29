@@ -14,7 +14,7 @@ from pathlib import Path
 
 import yaml
 
-from ..actions import _Dumper
+from ..actions import Dumper
 from .adb import AdbDriver
 from .base import CommandResult, DriverError, Element, Screen, changes_allowed
 
@@ -23,16 +23,17 @@ _TOKEN = re.compile(r'\s*(?:"((?:[^"\\]|\\.)*)"|#(\S+)|(\w+)="(?:[^"\\]|\\.)*"|(
 _ESC = re.compile(r'\\(.)')
 
 
-class _FlowDumper(_Dumper):
+class _FlowDumper(Dumper):
     """Speedrun's own YAML reader ends a quoted text at a line break and reads only the escapes
     0 b t n f r e " \\ (and \\x, \\u, \\U): a text with any character that is not printable goes in double
     quotes on one line, each such character as one of those escapes."""
-    ESCAPE_REPLACEMENTS = {c: e for c, e in _Dumper.ESCAPE_REPLACEMENTS.items() if e in '0btnfre"\\'}
+    ESCAPE_REPLACEMENTS = {c: e for c, e in Dumper.ESCAPE_REPLACEMENTS.items() if e in '0btnfre"\\'}
 
     def ignore_aliases(self, data):  # Speedrun refuses anchors and aliases
         return True
 
 
+_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")  # command and field names: tapOn, text, index, ...
 _REF = re.compile(r"@(?=\d)")  # `speedrun do` swaps @<digits> outside quotes for a look ref, before reading the YAML
 _FlowDumper.add_representer(str, lambda d, v: d.represent_scalar(
     "tag:yaml.org,2002:str", v, style=None if v.isprintable() and not _REF.search(v) else '"'))
@@ -44,8 +45,9 @@ def _check(x) -> None:
             raise ValueError(f"{x!r}: Speedrun cannot take a UTF-16 surrogate (U+{ord(half):04X})")
     elif isinstance(x, dict):
         for k, v in x.items():
-            if not (isinstance(k, str) and k.isprintable() and 0 < len(k) < 128 and not _REF.search(k)):
-                raise ValueError(f"{k!r}: not a command or field name Speedrun can read")
+            if not (isinstance(k, str) and _KEY.fullmatch(k)):
+                raise ValueError(f"{k!r}: a command or field name for Speedrun is a word of letters, digits and _ "
+                                 "(up to 64), like tapOn")
             _check(v)
     elif isinstance(x, list):
         for v in x:
@@ -55,7 +57,7 @@ def _check(x) -> None:
 def flow(commands: list) -> str:
     """The flow text for `speedrun do`, read back unchanged by Speedrun: ASCII only (any locale), one line per
     text, and no @<digit> it would take for a look ref (as \\x40 in double quotes). ValueError for a text with
-    a UTF-16 surrogate, which no flow can carry, and for a key that is not a plain name."""
+    a UTF-16 surrogate, which no flow can carry, and for a key that is not a plain word."""
     _check(commands)
     text = yaml.dump(commands, Dumper=_FlowDumper, sort_keys=False, allow_unicode=False, width=math.inf)
     return _REF.sub(r"\\x40", text)  # every @<digit> is in a double-quoted text, where \x40 reads as @

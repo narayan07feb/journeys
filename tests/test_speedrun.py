@@ -3,9 +3,9 @@ from pathlib import Path
 import pytest
 import yaml
 
+from journeys.actions import dump
 from journeys.drivers import speedrun
 from journeys.drivers.base import DriverError
-from journeys.actions import dump
 from journeys.drivers.speedrun import SpeedrunDriver, flow, parse_look
 from phone_sim import speedrun_refuses
 
@@ -216,6 +216,9 @@ def test_the_sim_refuses_what_speedrun_refuses():
     assert speedrun_refuses('- tapOn:\n    text: "a\\\\\\Nb"\n')
     assert not speedrun_refuses('- tapOn:\n    text: "a\\\\Nb"\n')
     assert speedrun_refuses("- tapOn:\n    text: user@2x.png\n")
+    assert speedrun_refuses(dump([{"tapOn": {"text": "x"}}] * 2))  # the same dict twice: &id001 / *id001
+    for flow_text in ("- tapOn: !!str x\n", "- tapOn:\n    text: a\n    text: b\n", "-\ttapOn: x\n"):
+        assert speedrun_refuses(flow_text), flow_text
 
 
 def test_a_lone_utf16_half_is_refused_before_speedrun_runs(tmp_path):
@@ -230,8 +233,9 @@ def test_a_lone_utf16_half_is_refused_before_speedrun_runs(tmp_path):
 def test_flow_writes_no_anchor_and_refuses_a_key_speedrun_cannot_read():
     tap = {"tapOn": {"text": "x"}}
     assert flow([tap, tap]) == "- tapOn:\n    text: x\n- tapOn:\n    text: x\n"
-    for key in ("a\nb", "", "k" * 128, "@2"):
-        with pytest.raises(ValueError, match="not a command or field name"):
+    assert flow([{"k" * 64: "x"}]) == "- " + "k" * 64 + ": x\n"
+    for key in ("a\nb", "", "k" * 65, "k" * 123, "@2", "a b", 1, None):
+        with pytest.raises(ValueError, match="a word of letters, digits and _"):
             flow([{"tapOn": {key: "x"}}])
 
 
