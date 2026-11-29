@@ -59,7 +59,7 @@ def _safe(x):
                 raise ValueError(f"{k!r}: a command or field name for Speedrun is a word of letters, digits and _ "
                                  "(up to 64), like tapOn")
         return {k: _safe(v) for k, v in x.items()}
-    if isinstance(x, list):
+    if isinstance(x, (list, tuple)):
         return [_safe(v) for v in x]
     return x
 

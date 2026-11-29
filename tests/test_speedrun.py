@@ -224,13 +224,23 @@ SPEEDRUN_KEEPS = {
 }
 
 
-@pytest.mark.parametrize("field", ["inputText", "text", "id"])
+SHAPES = {"inputText": lambda t: {"inputText": t}, "id": lambda t: {"tapOn": {"id": t}},
+          "text": lambda t: {"tapOn": {"text": t}}, "see": lambda t: {"assertVisible": {"text": t}},
+          "scroll": lambda t: {"scrollUntilVisible": {"element": {"text": t}, "direction": "DOWN"}}}
+
+
+@pytest.mark.parametrize("shape", SHAPES)
 @pytest.mark.parametrize("text", SPEEDRUN_KEEPS)
-def test_flow_keeps_each_dollar_brace_as_text(text, field):
-    cmd = {"inputText": text} if field == "inputText" else {"tapOn": {field: text}}
+def test_flow_keeps_each_dollar_brace_as_text(text, shape):
+    cmd = SHAPES[shape](text)
     y = flow([cmd])
-    assert y.splitlines()[-1].endswith(f"{field}: {SPEEDRUN_KEEPS[text]}") and speedrun_refuses(y) == ""
+    key = "inputText" if shape == "inputText" else "id" if shape == "id" else "text"
+    assert f"{key}: {SPEEDRUN_KEEPS[text]}\n" in y.replace("- ", "  ") and speedrun_refuses(y) == ""
     assert speedrun_reads(yaml.safe_load(y)) == [cmd]
+
+
+def test_a_tuple_is_written_like_a_list():
+    assert flow([{"inputText": ("${x}",)}]) == "- inputText:\n  - \\${x}\n"
 
 
 @pytest.mark.parametrize("sel", [{"text": "${a}", "id": "${b}"}, {"text": "${a$", "id": "}x"}])
