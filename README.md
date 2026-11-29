@@ -21,6 +21,8 @@ they check how Journeys calls the tool, not that your installed version accepts 
 those on your device. Maestro has no `Search` key: `press: search` is refused with the maestro driver
 and in a Maestro export. Maestro matches selectors without case by default; Journeys' maestro driver
 and export add `(?-ims)` in front of each text and id, so they match exactly as with the other drivers.
+Speedrun's `look` shows an id only when one view on the screen has it. So with the speedrun driver, a map
+rule on a list row's id never matches, and a row with no text and only a shared id is skipped (not tapped).
 Maestro flows import into drafts, and a journey exports as a Maestro flow or a WebdriverIO spec
 for Appium, so a team keeps its tools (docs/packs.md, Export).
 

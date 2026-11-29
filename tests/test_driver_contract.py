@@ -346,3 +346,42 @@ def test_a_step_maestro_cannot_run_fails_cleanly_in_a_journey(step, says, tappab
     store = Store(tmp_path / "state")
     out, = Runner(pack, d, store, store.new_run(), heal=False).run_all([pack.journeys["nope"]])
     assert out.status == "failed" and says in out.message, out.message
+
+
+SHARED = {"app": "com.example.app", "start": "HOME", "screens": {
+    "HOME": {"elements": [{"kind": "Button", "text": "Alpha", "id": "com.example.app:id/row", "to": "P1"},
+                          {"kind": "Button", "text": "Beta", "id": "com.example.app:id/row", "to": "P2"},
+                          {"kind": "Button", "text": "", "id": "com.example.app:id/icon", "to": "P3"},
+                          {"kind": "Button", "text": "", "id": "com.example.app:id/icon", "to": "P4"}]},
+    **{f"P{i}": {"elements": [{"kind": "Text", "text": f"Page {i}"}]} for i in range(1, 5)}}}
+
+
+@pytest.mark.parametrize("kind", ["fake", "speedrun"])
+def test_speedrun_look_names_no_id_two_views_share(kind, tmp_path):
+    """Speedrun's look prints #id only when one view on the screen has it (session.odin:777). Rows with a text keep
+    their selector; an icon row with only a shared id gets none on Speedrun, so heal and tap-all skip it."""
+    from journeys.appmap import AppMap, Rule, ScreenDef
+    from journeys.heal import selector
+    d = hooked(kind, Phone(SHARED), tmp_path)
+    d.start("com.example.app", "emulator-5554")
+    assert d.do(["launchApp"]).ok
+    scr = d.look()
+    sels = [selector(e, scr) for e in scr.elements]
+    assert sels[:2] == ["Alpha", "Beta"]
+    rows = AppMap(screens={"LIST": ScreenDef("LIST", all=[Rule(id="row")])})
+    if kind == "speedrun":
+        assert [e.id for e in scr.elements] == ["", "", "", ""] and sels[2:] == [None, None]
+        assert rows.identify(scr).name is None  # a map rule on a shared id never matches on Speedrun
+    else:
+        assert sels[2:] == [{"id": "icon", "index": 0}, {"id": "icon", "index": 1}]
+        assert rows.identify(scr).name == "LIST"
+
+
+def test_speedrun_look_counts_an_id_over_the_whole_screen(tmp_path):
+    """Speedrun counts ids over the whole hierarchy, not over the part on screen after a scroll."""
+    app = {"app": "com.example.app", "start": "HOME", "screens": {"HOME": {"elements": [
+        {"kind": "Button", "text": "A", "id": "com.example.app:id/x"}, {"kind": "Text", "text": "B"},
+        {"kind": "Button", "text": "C", "id": "com.example.app:id/x"}]}}}
+    d = hooked("speedrun", Phone(app, page=2), tmp_path)
+    d.start("com.example.app", "emulator-5554")
+    assert d.do(["launchApp"]).ok and [(e.text, e.id) for e in d.look().elements] == [("A", ""), ("B", "")]

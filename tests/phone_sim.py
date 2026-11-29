@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 import yaml
@@ -184,7 +186,9 @@ class Phone:
         if args[0] == "session":
             return subprocess.CompletedProcess(args, 0, "", "")
         if args[0] == "look":
-            lines = [f"android 1080x2400, {len(self._elements())} elements"] + [e.line() for e in self._elements()]
+            n = Counter(e.id for e in self.app.look().elements if e.id)  # the whole screen, not one page
+            els = [replace(e, id=e.id if n[e.id] == 1 else "") for e in self._elements()]  # session.odin:777
+            lines = [f"android 1080x2400, {len(els)} elements"] + [e.line() for e in els]
             return subprocess.CompletedProcess(args, 0, "\n".join(lines) + "\n", "")
         if args[0] == "do":
             if refused := speedrun_refuses(stdin):
