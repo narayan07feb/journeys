@@ -14,7 +14,7 @@ from pathlib import Path
 
 import yaml
 
-from ..actions import Dumper
+from ..actions import SCRIPT, Dumper
 from .adb import AdbDriver
 from .base import CommandResult, DriverError, Element, Screen, changes_allowed
 
@@ -39,8 +39,6 @@ _FlowDumper.add_representer(str, lambda d, v: d.represent_scalar(
     "tag:yaml.org,2002:str", v, style=None if v.isprintable() and not _REF.search(v) else '"'))
 
 
-# Speedrun runs ${...} as JavaScript when a } comes before the next $, and keeps \${...} as text without the \
-_JS = re.compile(r"\$\{(?=[^$]*\})")
 _OPEN = re.compile(r"\$\{[^$}]*\Z")  # no } and no $ after it: the next field in its log line may close it
 
 
@@ -52,7 +50,7 @@ def _safe(x):
             raise ValueError(f"{x!r}: Speedrun runs ${{...}} as JavaScript, and a ${{ with no }} or $ after it may run "
                              "from its log line, which joins the fields. Type it in two parts (\"$\", then \"{...\"), "
                              "or in a regex write [$]{")
-        return _JS.sub(r"\\${", x)
+        return SCRIPT.sub(r"\\${", x)
     if isinstance(x, dict):
         for k in x:
             if not (isinstance(k, str) and _KEY.fullmatch(k)):

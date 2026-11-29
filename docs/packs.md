@@ -300,7 +300,12 @@ What both exports do:
 - Hook steps and `events.check` steps run only in Journeys: they are left out with a note.
 
 Maestro (`appId` + flow): `${NAME}` in a text stays a Maestro variable; run it with
-`maestro test -e NAME=...`. An id with `${NAME}` is refused (see above).
+`maestro test -e NAME=...`. An id with `${NAME}` is refused (see above). Maestro runs each `${...}` in a
+flow as JavaScript, and `${NAME}` is the value of `-e NAME`. So the export writes a typed `${...}` as it
+is, and any other `${...}` in a typed text (`${http.get(...)}`) also runs as JavaScript when you run
+the flow. Plain text in a tap or check cannot carry one, because it is written as an escaped pattern.
+The `maestro` and `speedrun` drivers are different: Journeys has already put in each `${NAME}` value,
+so they write a `\` before every other `${` and Maestro or Speedrun types or matches it as written.
 
 Appium (a WebdriverIO mocha spec):
 

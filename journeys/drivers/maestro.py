@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 
-from ..actions import ActionError, dump, escape
+from ..actions import ActionError, dump, escape, keep_scripts
 from ..regex_parity import JAVA, check
 from .adb import AdbDriver
 from .base import CommandResult, DriverError, Element, Screen, id_tail, kind_of
@@ -91,6 +91,13 @@ def to_maestro(cmd):
     return cmd
 
 
+def flow_text(app: str, commands: list) -> str:
+    """The one-off flow `do` runs. Maestro runs ${...} as JavaScript (Env.evaluateScripts), so each one keeps a
+    \\ in front and Maestro types or matches it as written. The export (formats/maestro.py) leaves ${NAME} as is:
+    there it is a Maestro variable the team sets with -e."""
+    return f"appId: {app}\n---\n" + dump(keep_scripts([to_maestro(c) for c in commands]))
+
+
 class MaestroDriver(AdbDriver):
     def __init__(self, binary: str | None = None, timeout_s: int = 180):
         self.bin = binary or shutil.which("maestro")
@@ -119,7 +126,7 @@ class MaestroDriver(AdbDriver):
             raise DriverError(f"maestro hierarchy: unreadable output ({e})") from None
 
     def do(self, commands: list) -> CommandResult:
-        flow = f"appId: {self.app}\n---\n" + dump([to_maestro(c) for c in commands])
+        flow = flow_text(self.app, commands)
         with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
             f.write(flow)
         try:

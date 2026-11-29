@@ -25,9 +25,9 @@ def export(pack: Pack, j: Journey) -> tuple[str, list[str]]:
     cmds = [to_maestro(c) for c in shared]
     notes += notes_for(shared, JAVA)
     if "${" in yaml.safe_dump(cmds):
-        notes.append("a step uses ${NAME}: Maestro reads it as its own variable; run with -e NAME=... "
-                     "or replace it in the flow")
-    body = dump(cmds)
+        notes.append("a step uses ${NAME}: Maestro runs each ${...} as JavaScript, where NAME is the value you give "
+                     "with -e NAME=...; or replace it in the flow")
+    body = dump(cmds)  # no keep_scripts (as the driver's flow_text has): here ${NAME} is Maestro's variable
     return f"# Exported from Journeys journey {j.name} (pack {one_line(pack.name)}).\nappId: {pack.app}\n---\n{body}", notes
 
 

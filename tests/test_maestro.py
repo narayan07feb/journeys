@@ -1,3 +1,8 @@
+from pathlib import Path
+
+import pytest
+import yaml
+
 from journeys.drivers.maestro import parse_hierarchy
 
 TREE = {"attributes": {}, "children": [
@@ -25,3 +30,36 @@ def test_parse_hierarchy():
         ("Switch", "Dark", "", ("checked",)),
     ]
     assert [e.ref for e in s.elements] == ["@1", "@2", "@3", "@4", "@5", "@6"]
+
+
+# Maestro runs ${...} as JavaScript when a } comes before the next $ (Env.evaluateScripts); \\${...} it keeps
+MAESTRO_KEEPS = {"${x}": "\\${x}", "\\${x}": "\\\\${x}", "a${b}$c}": "a\\${b}$c}", "${}": "\\${}",
+                 "${x": "${x", "${a$}": "${a$}", "$5 {x}": "$5 {x}"}
+
+
+@pytest.mark.parametrize("text", MAESTRO_KEEPS)
+def test_the_driver_flow_keeps_each_dollar_brace_as_text(text):
+    from journeys.drivers.maestro import flow_text
+    from phone_sim import speedrun_reads
+    y = flow_text("com.example.app", [{"inputText": text}])
+    assert y.endswith(f"\n- inputText: {MAESTRO_KEEPS[text]}\n")
+    assert speedrun_reads(yaml.safe_load(y.split("---\n", 1)[1]), log_line=False) == [{"inputText": text}]
+
+
+def test_a_regex_with_an_escaped_dollar_count_reaches_maestro_as_written():
+    """/a\\${2}/ (two $) is the only ${ a regex can hold (regex_parity); Maestro would drop its \\."""
+    from journeys.actions import to_selector
+    from journeys.drivers.maestro import flow_text
+    from phone_sim import speedrun_reads
+    y = flow_text("com.example.app", [{"tapOn": to_selector("/a\\${2}/")}])
+    assert y.endswith("\n- tapOn: (?-ims)a\\\\${2}\n")
+    assert speedrun_reads(yaml.safe_load(y.split("---\n", 1)[1]), log_line=False) == [{"tapOn": "(?-ims)a\\${2}"}]
+
+
+def test_the_export_keeps_dollar_name_for_maestro():
+    """A team runs the export with -e NAME=...: there ${NAME} must reach Maestro as written."""
+    from journeys.formats.maestro import export
+    from journeys.pack import Pack
+    pack = Pack.load(Path(__file__).parent.parent / "examples" / "settings-pack")
+    flow, notes = export(pack, pack.journeys["search-settings"])
+    assert "\n- inputText: ${DEMO_SEARCH}\n" in flow and any("as JavaScript" in n for n in notes)

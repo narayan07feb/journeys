@@ -21,6 +21,22 @@ import yaml
 
 META = r".^$*+?{}\[\]\\|()"  # the characters escape() escapes, inside a [...] class
 _META = re.compile(f"([{META}])")
+# Maestro and Speedrun run ${...} in a flow text as JavaScript when a } comes before the next $ (Maestro
+# Env.evaluateScripts, Speedrun host/runner.odin eval), and keep \${...} as text without its \
+SCRIPT = re.compile(r"\$\{(?=[^$]*\})")
+
+
+def keep_scripts(x):
+    """Each text in x with a \\ before each ${ the tool would run, so it reads the text as written."""
+    if isinstance(x, str):
+        return SCRIPT.sub(r"\\${", x)
+    if isinstance(x, dict):
+        return {k: keep_scripts(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [keep_scripts(v) for v in x]
+    return x
+
+
 KEYS = {"enter": "Enter", "back": "Back", "home": "Home", "tab": "Tab", "delete": "Backspace",
         "backspace": "Backspace", "search": "Search"}
 BARE = {"back": "back", "stop": "stopApp", "hide_keyboard": "hideKeyboard", "wait_idle": "waitForAnimationToEnd",
