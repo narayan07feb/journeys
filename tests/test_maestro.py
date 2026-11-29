@@ -80,10 +80,30 @@ def test_the_export_keeps_an_escaped_dollar_brace_as_written(pack_dir):
     from journeys.pack import Pack
     from phone_sim import speedrun_reads
     (pack_dir / "journeys" / "esc.yaml").write_text('- name: esc\n  steps:\n    - expect: SETTINGS-HOME\n'
-                                                    '    - do: [{tap: "/a\\\\${2}/"}]\n    - input: "\\\\${a b}"\n')
+                                                    '    - do: [{tap: "/a\\\\${2}/"}]\n    - input: "\\\\${a b}"\n'
+                                                    '    - input: "\\\\${x"\n    - input: "a\\\\${b$c}"\n')
     pack = Pack.load(pack_dir)
     flow, notes = export(pack, pack.journeys["esc"])
     assert "\n- tapOn: (?-ims)a\\\\${2}\n" in flow and "\n- inputText: \\\\${a b}\n" in flow
     assert not any("as JavaScript" in n for n in notes)
     sent = speedrun_reads(yaml.safe_load(flow.split("---\n", 1)[1]), log_line=False)
-    assert {"tapOn": "(?-ims)a\\${2}"} in sent and {"inputText": "\\${a b}"} in sent
+    assert sent[-4:] == [{"tapOn": "(?-ims)a\\${2}"}, {"inputText": "\\${a b}"}, {"inputText": "\\${x"},
+                         {"inputText": "a\\${b$c}"}]
+
+
+def test_the_export_notes_what_maestro_reads_another_way(pack_dir):
+    from journeys.formats.maestro import export
+    from journeys.pack import Pack
+    (pack_dir / "journeys" / "notes.yaml").write_text('- name: notes\n  steps:\n    - expect: SETTINGS-HOME\n'
+                                                      '    - input: "C:\\\\${DEMO_SEARCH}"\n')
+    pack = Pack.load(pack_dir)
+    notes = export(pack, pack.journeys["notes"])[1]
+    assert any("right before ${NAME}" in n for n in notes) and not any("account field" in n for n in notes)
+    y = pack_dir / "pack.yaml"
+    y.write_text(y.read_text() + "accounts:\n  demo: {user: DEMO_USER}\n")
+    (pack_dir / "journeys" / "notes.yaml").write_text('- name: notes\n  steps:\n    - expect: SETTINGS-HOME\n'
+                                                      '    - input: "${demo.user}"\n')
+    pack = Pack.load(pack_dir)
+    assert not pack.errors
+    notes = export(pack, pack.journeys["notes"])[1]
+    assert any("account field" in n for n in notes) and not any("right before ${NAME}" in n for n in notes)

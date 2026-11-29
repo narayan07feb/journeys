@@ -305,7 +305,10 @@ flow as JavaScript when a `}` comes before the next `$`, and `${NAME}` is the va
 export writes a typed `${...}` as it is, and any other `${...}` in a typed text (`${http.get(...)}`) also
 runs as JavaScript when you run the flow. Plain text in a tap or check cannot carry one, because it is
 written as an escaped pattern. Maestro also drops the `\` of `\${...}`: the export doubles that `\`, so a
-pattern like `/a\${2}/` or a typed `\${x}` reaches Maestro as written.
+pattern like `/a\${2}/` or a typed `\${x}` reaches Maestro as written. Two cases differ, and the export
+notes them. A `\` right before `${NAME}` makes Maestro type `${NAME}` itself, while Journeys types the
+value after the `\`. An account field `${main.user}` is JavaScript in Maestro, not a `-e` variable: use
+its env var name (`${APP_USER}`). Maestro also drops the `\` of a `\${...}` inside a `-e` value.
 The `maestro` and `speedrun` drivers are different: Journeys has already put in each `${NAME}` value,
 so they write a `\` before each `${` that Maestro or Speedrun would run, and it types or matches the
 text as written (Speedrun refuses a `${` with no `}` and no `$` after it).

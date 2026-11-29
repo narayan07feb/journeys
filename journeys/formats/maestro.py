@@ -25,6 +25,13 @@ def export(pack: Pack, j: Journey) -> tuple[str, list[str]]:
     shared = journey_commands(pack, j, "Maestro", notes)
     cmds = [to_maestro(c) for c in shared]
     notes += notes_for(shared, JAVA)
+    text = yaml.safe_dump(cmds)
+    if re.search(r"\\\$\{[A-Za-z_][A-Za-z0-9_.]*\}", text):
+        notes.append("a step has \\ right before ${NAME}: Journeys types the value after the \\, Maestro types "
+                     "${NAME} itself; write the text in the flow by hand")
+    if re.search(r"(?<!\\)\$\{[A-Za-z_][A-Za-z0-9_]*\.", text):
+        notes.append("a step uses an account field ${account.field}: in Maestro that is JavaScript, not a -e "
+                     "variable; use the field's env var name instead")
     cmds = keep_scripts(cmds, ESCAPED_SCRIPT)  # \${...} (a regex's \${2}) as written; ${NAME} stays Maestro's variable
     if re.search(r"(?<!\\)\$\{", yaml.safe_dump(cmds)):
         notes.append("a step uses ${NAME}: Maestro runs each ${...} as JavaScript, where NAME is the value you give "
