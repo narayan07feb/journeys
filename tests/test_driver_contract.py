@@ -94,6 +94,11 @@ def test_typing_does_not_fail(drv):
     assert drv.do([{"tapOn": {"id": "email"}}, {"inputText": "a b"}, "hideKeyboard"]).ok
 
 
+def test_typing_a_dollar_brace_runs_no_script(drv):
+    """Maestro and Speedrun run ${...} as JavaScript; the sims fail a flow where one would run."""
+    assert drv.do([{"tapOn": {"id": "email"}}, {"inputText": "${x} \\${y}"}]).ok
+
+
 def test_every_neutral_action_runs_on_every_driver(drv):
     from journeys.actions import to_commands
     acts = [{"tap": {"id": "email"}}, {"type": "hi"}, {"erase": 2}, {"press": "enter"}, "hide_keyboard",
@@ -223,6 +228,18 @@ def test_a_line_break_or_control_character_in_an_id_reaches_the_driver(kind, ch,
     d = hooked(kind, Phone(app), tmp_path)
     d.start("com.example.app", "emulator-5554")
     assert d.do(["launchApp", {"tapOn": {"id": rid}}]).ok and texts(d) == ["Next page"]
+
+
+@pytest.mark.parametrize("kind", DRIVERS)
+def test_a_regex_with_an_escaped_dollar_count_taps_on_every_driver(kind, tmp_path):
+    """Maestro and Speedrun drop the \\ of \\${...} (their ${...} is JavaScript): the drivers keep it."""
+    from journeys.actions import to_selector
+    app = {"app": "com.example.app", "start": "HOME", "screens": {
+        "HOME": {"elements": [{"kind": "Button", "text": t, "to": f"P{len(t)}"} for t in ("a$", "a$$")]},
+        **{f"P{i}": {"elements": [{"kind": "Text", "text": f"Page {i}"}]} for i in (2, 3)}}}
+    d = hooked(kind, Phone(app), tmp_path)
+    d.start("com.example.app", "emulator-5554")
+    assert d.do(["launchApp", {"tapOn": to_selector("/a\\${2}/")}]).ok and texts(d) == ["Page 3"]
 
 
 SHAPES = {"app": "com.example.app", "start": "HOME", "screens": {
