@@ -87,7 +87,9 @@ def test_a_made_run_id_another_process_took_is_made_again(tmp_path, monkeypatch)
     monkeypatch.setattr(store, "make_run_id", lambda: next(ids))
     assert store.new_run().id == "r-1" and store.new_run().id == "r-2"
     monkeypatch.setattr(store, "make_run_id", lambda: "r-1")
-    with pytest.raises(ValueError, match="already exists"):
+    with pytest.raises(ValueError, match="could not make a free run id"):
         store.new_run()
-    with pytest.raises(ValueError, match="already exists"):
-        store.new_run("r-2")  # a given id is never changed
+    monkeypatch.setattr(store, "make_run_id", lambda: "r-9")
+    with pytest.raises(ValueError, match="run r-2 already exists"):
+        store.new_run("r-2")  # a given id is never changed for another
+    assert store.new_run("r-3").id == "r-3"

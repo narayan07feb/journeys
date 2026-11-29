@@ -132,7 +132,8 @@ class Store:
         return f"{prefix}-{counters[prefix]}"
 
     def make_run_id(self) -> str:
-        """The time and 8 random hex digits, not yet used by a run or an MCP start (runs in a second share the time)."""
+        """The time and 8 random hex digits, not yet used by a run or an MCP start (runs in a second share the time).
+        It reserves nothing: new_run's mkdir is what takes an id."""
         while True:
             run_id = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(4)
             if not (self.root / "runs" / run_id).exists() and not (self.root / "mcp-runs" / f"{run_id}.log").exists():
@@ -140,7 +141,7 @@ class Store:
 
     def new_run(self, run_id: str | None = None, **meta) -> Run:
         given = run_id
-        for _ in range(5):  # a made id another process took since: make one again (a given id stays)
+        for _ in range(5):  # a made id another process took since: make one again
             run_id = given or self.make_run_id()
             if not RUN_ID.fullmatch(run_id):
                 raise ValueError(f"bad run id {run_id!r}")
@@ -149,10 +150,12 @@ class Store:
             try:
                 run.dir.mkdir(parents=True)
             except FileExistsError:
+                if given:
+                    raise ValueError(f"run {run_id} already exists") from None
                 continue
             run.save()
             return run
-        raise ValueError(f"run {run_id} already exists")
+        raise ValueError("could not make a free run id in 5 tries")
 
     def runs(self) -> list[dict]:
         out = [read_json(p, None) for p in (self.root / "runs").glob("*/run.json")]
