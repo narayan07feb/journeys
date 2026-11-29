@@ -131,22 +131,31 @@ class Store:
         write_json(path, counters)
         return f"{prefix}-{counters[prefix]}"
 
-    @staticmethod
-    def make_run_id() -> str:
-        return time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
+    def make_run_id(self) -> str:
+        """The time and 8 random hex digits, not yet used by a run or an MCP start (runs in a second share the time).
+        It reserves nothing: new_run's mkdir is what takes an id."""
+        while True:
+            run_id = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(4)
+            if not (self.root / "runs" / run_id).exists() and not (self.root / "mcp-runs" / f"{run_id}.log").exists():
+                return run_id
 
     def new_run(self, run_id: str | None = None, **meta) -> Run:
-        run_id = run_id or self.make_run_id()
-        if not RUN_ID.fullmatch(run_id):
-            raise ValueError(f"bad run id {run_id!r}")
-        run = Run(self, run_id, {"id": run_id, "started": time.time(), "status": "running", "journeys": [],
-                                 "actor": current_actor(), **meta})
-        try:
-            run.dir.mkdir(parents=True)
-        except FileExistsError:
-            raise ValueError(f"run {run_id} already exists") from None
-        run.save()
-        return run
+        given = run_id
+        for _ in range(5):  # a made id another process took since: make one again
+            run_id = given or self.make_run_id()
+            if not RUN_ID.fullmatch(run_id):
+                raise ValueError(f"bad run id {run_id!r}")
+            run = Run(self, run_id, {"id": run_id, "started": time.time(), "status": "running", "journeys": [],
+                                     "actor": current_actor(), **meta})
+            try:
+                run.dir.mkdir(parents=True)
+            except FileExistsError:
+                if given:
+                    raise ValueError(f"run {run_id} already exists") from None
+                continue
+            run.save()
+            return run
+        raise ValueError("could not make a free run id in 5 tries")
 
     def runs(self) -> list[dict]:
         out = [read_json(p, None) for p in (self.root / "runs").glob("*/run.json")]
