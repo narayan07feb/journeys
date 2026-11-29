@@ -46,17 +46,17 @@ def escape(text: str) -> str:
     return _META.sub(r"\\\1", text)
 
 
-class _Dumper(yaml.SafeDumper):
+class Dumper(yaml.SafeDumper):
     """PyYAML writes U+0085 (NEL) raw and reads it back as a line break: quote such a text (it becomes \\N)."""
 
 
-_Dumper.add_representer(str, lambda d, v: d.represent_scalar("tag:yaml.org,2002:str", v,
+Dumper.add_representer(str, lambda d, v: d.represent_scalar("tag:yaml.org,2002:str", v,
                                                              style='"' if "\x85" in v else None))
 
 
 def dump(data, **kw) -> str:
     """YAML Journeys writes (flows, drafts, map proposals), with every text read back unchanged."""
-    return yaml.dump(data, Dumper=_Dumper, sort_keys=False, allow_unicode=True, **kw)
+    return yaml.dump(data, Dumper=Dumper, sort_keys=False, allow_unicode=True, **kw)
 
 
 def one_line(text) -> str:
@@ -132,7 +132,7 @@ def to_command(action):
     if word == "type":
         if not isinstance(arg, str) or arg == "":
             raise ActionError(f"type takes a non-empty text, not {arg!r}" + ("" if arg in ("", None) else f"; {QUOTE}"))
-        return {"inputText": arg}
+        return {"inputText": join_pairs(arg)}  # as tap: "\uD83D\uDE00" is one emoji
     if word == "erase":
         if not isinstance(arg, int) or isinstance(arg, bool) or not 1 <= arg <= 1000:
             raise ActionError(f"erase takes a number of characters from 1 to 1000, not {arg!r}")

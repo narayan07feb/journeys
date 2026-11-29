@@ -19,6 +19,42 @@ def _done(out: bytes | str = b"", rc: int = 0) -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess([], rc, out.encode() if isinstance(out, str) else out, b"")
 
 
+_SR_ESCAPE = re.compile(r'\\(?:[0btnfre"\\ /]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})')
+
+
+def speedrun_refuses(flow: str) -> str:
+    """What real Speedrun's YAML reader (host/yaml.odin) does not read as PyYAML does, so the sim refuses
+    it too: a line break other than \\n, a blank line (it ends a quoted text), an escape it does not know, and
+    @<digit> (`speedrun do` swaps it for a look ref before reading; the sim refuses it even in quotes), anchors,
+    aliases, tags and duplicate keys."""
+    if re.search(r"@\d", flow):
+        return "No element @N: refs come from speedrun look"
+    if any(c in flow for c in "\r\x85\u2028\u2029"):
+        return "a line break Speedrun does not read"
+    if any(not ln.strip() for ln in flow.rstrip("\n").split("\n")):
+        return "a blank line ends a quoted text in Speedrun"
+    try:
+        if any(isinstance(e, yaml.AliasEvent) or getattr(e, "anchor", None) or getattr(e, "tag", None)
+               for e in yaml.parse(flow)):
+            return "YAML anchors, aliases and tags are not supported"
+        nodes = [yaml.compose(flow)]
+    except yaml.YAMLError as e:
+        return f"Speedrun cannot read this YAML: {e}"
+    while nodes:
+        n = nodes.pop()
+        if isinstance(n, yaml.ScalarNode):
+            if n.style == '"' and "\\" in _SR_ESCAPE.sub("", flow[n.start_mark.index:n.end_mark.index]):
+                return "unsupported escape"
+        elif isinstance(n, yaml.SequenceNode):
+            nodes += n.value
+        elif n is not None:
+            keys = [k.value for k, _ in n.value]
+            if len(keys) != len(set(keys)):
+                return "duplicate key"
+            nodes += [x for kv in n.value for x in kv]
+    return ""
+
+
 class Phone:
     def __init__(self, app: dict, busy: str = "", ps_works: bool = True, page: int | None = None):
         self.app = FakeDriver(app)
@@ -110,6 +146,8 @@ class Phone:
             lines = [f"android 1080x2400, {len(self._elements())} elements"] + [e.line() for e in self._elements()]
             return subprocess.CompletedProcess(args, 0, "\n".join(lines) + "\n", "")
         if args[0] == "do":
+            if refused := speedrun_refuses(stdin):
+                return subprocess.CompletedProcess(args, 1, "", f"FAILED\n  {refused}")
             res = self.app.do(yaml.safe_load(stdin))
             return subprocess.CompletedProcess(args, 0 if res.ok else 1, "" if res.ok else f"FAILED\n  {res.message}", "")
         raise AssertionError(args)

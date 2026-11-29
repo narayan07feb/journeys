@@ -5,19 +5,62 @@ so its sessions, logs and update checks stay out of the user's real home.
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import shutil
 import subprocess
 from pathlib import Path
 
-from ..actions import dump
+import yaml
+
+from ..actions import Dumper
 from .adb import AdbDriver
 from .base import CommandResult, DriverError, Element, Screen, changes_allowed
 
 _LINE = re.compile(r'^(@\d+)\s+(\S+)(.*)$')
 _TOKEN = re.compile(r'\s*(?:"((?:[^"\\]|\\.)*)"|#(\S+)|(\w+)="(?:[^"\\]|\\.)*"|(\S+))')
 _ESC = re.compile(r'\\(.)')
+
+
+class _FlowDumper(Dumper):
+    """Speedrun's own YAML reader ends a quoted text at a line break and reads only the escapes
+    0 b t n f r e " \\ (and \\x, \\u, \\U): a text with any character that is not printable goes in double
+    quotes on one line, each such character as one of those escapes."""
+    ESCAPE_REPLACEMENTS = {c: e for c, e in Dumper.ESCAPE_REPLACEMENTS.items() if e in '0btnfre"\\'}
+
+    def ignore_aliases(self, data):  # Speedrun refuses anchors and aliases
+        return True
+
+
+_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")  # command and field names: tapOn, text, index, ...
+_REF = re.compile(r"@(?=\d)")  # `speedrun do` swaps @<digits> outside quotes for a look ref, before reading the YAML
+_FlowDumper.add_representer(str, lambda d, v: d.represent_scalar(
+    "tag:yaml.org,2002:str", v, style=None if v.isprintable() and not _REF.search(v) else '"'))
+
+
+def _check(x) -> None:
+    if isinstance(x, str):
+        if half := next((c for c in x if "\ud800" <= c <= "\udfff"), None):
+            raise ValueError(f"{x!r}: Speedrun cannot take a UTF-16 surrogate (U+{ord(half):04X})")
+    elif isinstance(x, dict):
+        for k, v in x.items():
+            if not (isinstance(k, str) and _KEY.fullmatch(k)):
+                raise ValueError(f"{k!r}: a command or field name for Speedrun is a word of letters, digits and _ "
+                                 "(up to 64), like tapOn")
+            _check(v)
+    elif isinstance(x, list):
+        for v in x:
+            _check(v)
+
+
+def flow(commands: list) -> str:
+    """The flow text for `speedrun do`, read back unchanged by Speedrun: ASCII only (any locale), one line per
+    text, and no @<digit> it would take for a look ref (as \\x40 in double quotes). ValueError for a text with
+    a UTF-16 surrogate, which no flow can carry, and for a key that is not a plain word."""
+    _check(commands)
+    text = yaml.dump(commands, Dumper=_FlowDumper, sort_keys=False, allow_unicode=False, width=math.inf)
+    return _REF.sub(r"\\x40", text)  # every @<digit> is in a double-quoted text, where \x40 reads as @
 
 
 def _unquote(s: str) -> str:
@@ -148,8 +191,11 @@ class SpeedrunDriver(AdbDriver):
         return parse_look(p.stdout)
 
     def do(self, commands: list) -> CommandResult:
-        flow = dump(commands)
-        p = self._sr("do", "-", stdin=flow)
+        try:
+            text = flow(commands)
+        except ValueError as e:
+            return CommandResult(False, str(e))
+        p = self._sr("do", "-", stdin=text)
         out = (p.stdout + p.stderr).strip()
         if p.returncode == 0:
             return CommandResult(True, out)

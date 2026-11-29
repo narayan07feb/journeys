@@ -210,6 +210,19 @@ def test_a_next_line_character_in_an_id_reaches_the_driver(kind, tmp_path):
     assert d.do(["launchApp", {"tapOn": {"id": "a\x85b"}}]).ok and texts(d) == ["Next page"]
 
 
+@pytest.mark.parametrize("kind", ["fake", "speedrun"])
+@pytest.mark.parametrize("ch", ["\n", "\u2028", "\u2029", "\x07", "\x0b", "\x85\n\n", "@2", "'@2", "\"@2\n"])
+def test_a_line_break_or_control_character_in_an_id_reaches_the_driver(kind, ch, tmp_path):
+    """Speedrun's own YAML reader ends a quoted text at a line break and knows few escapes (the sim refuses so too)."""
+    rid = "a" + ch + "b"
+    app = {"app": "com.example.app", "start": "HOME", "screens": {
+        "HOME": {"elements": [{"kind": "Button", "text": "Go", "id": rid, "to": "NEXT"}]},
+        "NEXT": {"elements": [{"kind": "Text", "text": "Next page"}]}}}
+    d = hooked(kind, Phone(app), tmp_path)
+    d.start("com.example.app", "emulator-5554")
+    assert d.do(["launchApp", {"tapOn": {"id": rid}}]).ok and texts(d) == ["Next page"]
+
+
 SHAPES = {"app": "com.example.app", "start": "HOME", "screens": {
     "HOME": {"elements": [{"kind": "Button", "text": "", "id": "com.other:id/a", "to": "P1"},
                           {"kind": "Button", "text": "", "id": "com.example.app:id/a", "to": "P2"},

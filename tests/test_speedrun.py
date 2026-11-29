@@ -1,10 +1,13 @@
 from pathlib import Path
 
 import pytest
+import yaml
 
+from journeys.actions import dump
 from journeys.drivers import speedrun
 from journeys.drivers.base import DriverError
-from journeys.drivers.speedrun import SpeedrunDriver, parse_look
+from journeys.drivers.speedrun import SpeedrunDriver, flow, parse_look
+from phone_sim import speedrun_refuses
 
 LOOK = '''android 1080x2400, 9 elements
 @1 Text "Sign in"
@@ -169,3 +172,82 @@ def test_an_unreadable_device_is_not_a_safe_one(tmp_path, monkeypatch):
     with pytest.raises(DriverError, match="cannot read the device"):
         d.start("com.example", "192.168.0.5:5555")
     assert started == []
+
+
+# Each line read back unchanged by Speedrun v0.4.14's own YAML reader (host/yaml.odin, built and run on the Mac);
+# it ends a quoted text at a line break and reads only the escapes 0 b t n f r e " \\ / space x u U, and
+# `speedrun do` swaps any @<digit> outside quotes for a look ref before reading (host/session.odin resolve_refs).
+SPEEDRUN_READS = {
+    "a" + chr(0x85) + "b": 'text: "a\\x85b"',
+    "a" + chr(7) + "b": 'text: "a\\x07b"',
+    "a" + chr(0x0B) + "b": 'text: "a\\x0Bb"',
+    "a" + chr(0x2028) + "b": 'text: "a\\u2028b"',
+    "a" + chr(0x2029) + "b": 'text: "a\\u2029b"',
+    "a\nb": 'text: "a\\nb"',
+    "a\n\nb": 'text: "a\\n\\nb"',
+    "ab\n": 'text: "ab\\n"',
+    "a\tb": 'text: "a\\tb"',
+    "a\r\nb": 'text: "a\\r\\nb"',
+    "a" + chr(0xA0) + "b": 'text: "a\\xA0b"',
+    "Caf" + chr(0xE9): 'text: "Caf\\xE9"',
+    "a" + chr(0x1F600) + "b": 'text: "a\\U0001F600b"',
+    "user@2x.png": 'text: "user\\x402x.png"',
+    "it's @3": 'text: "it\'s \\x403"',
+    'a"@2\n': 'text: "a\\"\\x402\\n"',
+    "a@b": "text: a@b",
+    "a\\Nb": "text: a\\Nb",
+    "Settings": "text: Settings",
+    "": "text: \'\'",
+    " ".join(["word"] * 40): "text: " + " ".join(["word"] * 40),
+}
+
+
+@pytest.mark.parametrize("text", SPEEDRUN_READS)
+def test_flow_writes_each_text_as_speedrun_reads_it(text):
+    y = flow([{"tapOn": {"text": text}}])
+    assert y == "- tapOn:\n    " + SPEEDRUN_READS[text] + "\n"
+    assert yaml.safe_load(y) == [{"tapOn": {"text": text}}] and speedrun_refuses(y) == ""
+
+
+def test_the_sim_refuses_what_speedrun_refuses():
+    """The shared dump (Maestro reads it fine) writes these the way Speedrun's reader refuses or misreads."""
+    for text in ("a" + chr(0x85) + "b", "a" + chr(7) + "b", "a" + chr(0x0B) + "b", "a\nb", "a" + chr(0x2028) + "b"):
+        assert speedrun_refuses(dump([{"tapOn": {"text": text}}])), repr(text)
+    assert speedrun_refuses('- tapOn:\n    text: "a\\\\\\Nb"\n')
+    assert not speedrun_refuses('- tapOn:\n    text: "a\\\\Nb"\n')
+    assert speedrun_refuses("- tapOn:\n    text: user@2x.png\n")
+    assert speedrun_refuses(dump([{"tapOn": {"text": "x"}}] * 2))  # the same dict twice: &id001 / *id001
+    for flow_text in ("- tapOn: !!str x\n", "- tapOn:\n    text: a\n    text: b\n", "-\ttapOn: x\n"):
+        assert speedrun_refuses(flow_text), flow_text
+
+
+def test_a_lone_utf16_half_is_refused_before_speedrun_runs(tmp_path):
+    stub = tmp_path / "speedrun"
+    stub.write_text(f"#!/bin/sh\necho ran >> {tmp_path / 'ran'}\n")
+    stub.chmod(0o755)
+    d = SpeedrunDriver(str(stub), tmp_path / "srhome")
+    res = d.do([{"tapOn": {"text": "a" + chr(0xD800) + "b"}}])
+    assert not res.ok and "U+D800" in res.message and not (tmp_path / "ran").exists()
+
+
+def test_flow_writes_no_anchor_and_refuses_a_key_speedrun_cannot_read():
+    tap = {"tapOn": {"text": "x"}}
+    assert flow([tap, tap]) == "- tapOn:\n    text: x\n- tapOn:\n    text: x\n"
+    assert flow([{"k" * 64: "x"}]) == "- " + "k" * 64 + ": x\n"
+    for key in ("a\nb", "", "k" * 65, "k" * 123, "@2", "a b", 1, None):
+        with pytest.raises(ValueError, match="a word of letters, digits and _"):
+            flow([{"tapOn": {key: "x"}}])
+
+
+def test_a_typed_emoji_written_as_two_utf16_halves_is_one_character():
+    from journeys.actions import to_commands
+    cmd, = to_commands([{"type": yaml.safe_load('"\\uD83D\\uDE00"')}])
+    assert cmd == {"inputText": chr(0x1F600)} and flow([cmd]) == '- inputText: "\\U0001F600"\n'
+
+
+def test_the_sim_speedrun_do_fails_a_flow_speedrun_refuses(tmp_path):
+    from phone_sim import Phone
+    app = {"app": "com.example.app", "start": "HOME", "screens": {"HOME": {"elements": [
+        {"kind": "Button", "text": "user@2x.png"}]}}}
+    res = Phone(app).speedrun("do", "-", stdin="- tapOn:\n    text: user@2x.png\n")
+    assert res.returncode == 1 and "No element @N" in res.stderr
