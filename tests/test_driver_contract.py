@@ -385,3 +385,33 @@ def test_speedrun_look_counts_an_id_over_the_whole_screen(tmp_path):
     d = hooked("speedrun", Phone(app, page=2), tmp_path)
     d.start("com.example.app", "emulator-5554")
     assert d.do(["launchApp"]).ok and [(e.text, e.id) for e in d.look().elements] == [("A", ""), ("B", "")]
+
+
+@pytest.mark.parametrize("kind", ["fake", "speedrun"])
+def test_known_gap_a_deny_rule_cannot_see_an_id_speedrun_hides(kind, tmp_path):
+    """KNOWN GAP (README): two "OK" buttons share id delete_account. Speedrun's look shows no id for them, so
+    neither an id rule nor a text rule on the id's name denies them, and tap-all would tap them."""
+    from journeys.appmap import Rule
+    from journeys.heal import tap_targets
+    app = {"app": "a.b", "start": "H", "screens": {"H": {"elements": [
+        {"kind": "Button", "text": "OK", "id": "a.b:id/delete_account"},
+        {"kind": "Button", "text": "OK", "id": "a.b:id/delete_account"},
+        {"kind": "Button", "text": "Help", "id": "a.b:id/help"}]}}}
+    d = hooked(kind, Phone(app), tmp_path)
+    d.start("a.b", "emulator-5554")
+    assert d.do(["launchApp"]).ok
+    scr = d.look()
+    for deny in ([Rule(id="delete_account")], [Rule(text="/(?i).*delete account.*/")]):
+        got = [e.text for e in tap_targets(scr, deny, 99)]
+        assert got == (["OK", "OK", "Help"] if kind == "speedrun" else ["Help"]), deny
+
+
+def test_speedrun_look_lists_no_text_without_a_label_or_naming_id(tmp_path):
+    """session.odin:778-780: a Text with no label is listed only when its id names it (Android ":id/" ids do not)."""
+    app = {"app": "a.b", "start": "H", "screens": {"H": {"elements": [
+        {"kind": "Text", "text": "", "id": "a.b:id/lbl"}, {"kind": "Text", "text": "", "id": "a.b:id/lbl"},
+        {"kind": "Text", "text": "", "id": "a.b:id/one"}, {"kind": "Text", "text": "", "id": "badge"},
+        {"kind": "Text", "text": "Hi"}]}}}
+    d = hooked("speedrun", Phone(app), tmp_path)
+    d.start("a.b", "emulator-5554")
+    assert d.do(["launchApp"]).ok and [(e.text, e.id) for e in d.look().elements] == [("", "badge"), ("Hi", "")]

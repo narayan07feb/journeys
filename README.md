@@ -21,8 +21,14 @@ they check how Journeys calls the tool, not that your installed version accepts 
 those on your device. Maestro has no `Search` key: `press: search` is refused with the maestro driver
 and in a Maestro export. Maestro matches selectors without case by default; Journeys' maestro driver
 and export add `(?-ims)` in front of each text and id, so they match exactly as with the other drivers.
-Speedrun's `look` shows an id only when one view on the screen has it. So with the speedrun driver, a map
-rule on a list row's id never matches, and a row with no text and only a shared id is skipped (not tapped).
+
+Speedrun's `look` shows an id only while one node of the screen (hidden ones too) has it. So with the
+speedrun driver, while two views share an id: a map rule on that id does not match; a row with no text
+and only that id is skipped, not tapped; and a deny rule cannot see that id, neither an id rule nor a text
+rule that matches the id's name. Tap-all, and the explore step after a failed step (both only with
+`tap_all.allowed: true`), then tap such a denied view by its text. On speedrun, write deny rules on the
+text the user sees.
+
 Maestro flows import into drafts, and a journey exports as a Maestro flow or a WebdriverIO spec
 for Appium, so a team keeps its tools (docs/packs.md, Export).
 

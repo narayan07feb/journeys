@@ -188,6 +188,8 @@ class Phone:
         if args[0] == "look":
             n = Counter(e.id for e in self.app.look().elements if e.id)  # the whole screen, not one page
             els = [replace(e, id=e.id if n[e.id] == 1 else "") for e in self._elements()]  # session.odin:777
+            # :778-780: a Text with no label and no id that names it (an Android ":id/" id does not) gets no line
+            els = [e for e in els if e.text or e.kind != "Text" or (e.id and ":id/" not in e.id)]
             lines = [f"android 1080x2400, {len(els)} elements"] + [e.line() for e in els]
             return subprocess.CompletedProcess(args, 0, "\n".join(lines) + "\n", "")
         if args[0] == "do":
