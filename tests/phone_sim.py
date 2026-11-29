@@ -55,7 +55,7 @@ def speedrun_refuses(flow: str) -> str:
     try:
         speedrun_reads(yaml.safe_load(flow))
     except _RunsScript as e:
-        return f"{e.args[0]!r}: Speedrun would run its ${{...}} as JavaScript"
+        return f"{e.args[0]!r}: Speedrun would run its ${{...}} as JavaScript (or drop a blank one)"
     return ""
 
 
@@ -83,16 +83,17 @@ def _sr_eval(s: str) -> str:
     return "".join(out) + s[i:]
 
 
-def speedrun_reads(x):
-    """Each text as Speedrun's commands see it after eval; its log line ("text", id: id) is evaluated too."""
+def speedrun_reads(x, log_line: bool = True):
+    """Each text as Speedrun's commands see it after eval; its log line ("text", id: id) is evaluated too.
+    Maestro's Env.evaluateScripts runs the same rule on each field, and never on a description (log_line=False)."""
     if isinstance(x, str):
         return _sr_eval(x)
     if isinstance(x, list):
-        return [speedrun_reads(v) for v in x]
+        return [speedrun_reads(v, log_line) for v in x]
     if isinstance(x, dict):
-        if isinstance(x.get("text"), str) and isinstance(x.get("id"), str):
+        if log_line and isinstance(x.get("text"), str) and isinstance(x.get("id"), str):
             _sr_eval(f'"{x["text"]}", id: {x["id"]}')
-        return {k: speedrun_reads(v) for k, v in x.items()}
+        return {k: speedrun_reads(v, log_line) for k, v in x.items()}
     return x
 
 
@@ -203,7 +204,12 @@ class Phone:
         if args[0] == "test":
             flow = Path(args[1]).read_text().split("---\n", 1)[1]
             res = self.app.do([])
-            for c in yaml.safe_load(flow):  # one at a time: an id resolves on the screen its command sees
+            try:
+                cmds = speedrun_reads(yaml.safe_load(flow), log_line=False)
+            except _RunsScript as e:
+                why = f"{e.args[0]!r}: Maestro would run its ${{...}} as JavaScript (or drop a blank one)"
+                return subprocess.CompletedProcess(args, 1, "", why)
+            for c in cmds:  # one at a time: an id resolves on the screen its command sees
                 res = self.app.do([_as_maestro_matches(c, self.app.look().elements)])
                 if not res.ok:
                     break
