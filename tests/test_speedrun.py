@@ -7,7 +7,7 @@ from journeys.actions import dump
 from journeys.drivers import speedrun
 from journeys.drivers.base import DriverError
 from journeys.drivers.speedrun import SpeedrunDriver, flow, parse_look
-from phone_sim import speedrun_refuses
+from phone_sim import speedrun_reads, speedrun_refuses
 
 LOOK = '''android 1080x2400, 9 elements
 @1 Text "Sign in"
@@ -207,6 +207,64 @@ def test_flow_writes_each_text_as_speedrun_reads_it(text):
     y = flow([{"tapOn": {"text": text}}])
     assert y == "- tapOn:\n    " + SPEEDRUN_READS[text] + "\n"
     assert yaml.safe_load(y) == [{"tapOn": {"text": text}}] and speedrun_refuses(y) == ""
+
+
+# Speedrun runs ${...} as JavaScript when a } comes before the next $; \\${...} it keeps as text
+SPEEDRUN_KEEPS = {
+    "${x}": "\\${x}",
+    "${fetch('http://x')}": "\\${fetch('http://x')}",
+    "\\${x}": "\\\\${x}",
+    "a${b}$c}": "a\\${b}$c}",
+    "${a}${b}": "\\${a}\\${b}",
+    "${}": "\\${}",
+    "$5 {x}": "$5 {x}",
+    "${a$}": "${a$}",  # a script ends at the next $
+    "${a$": "${a$",
+    "$}{": "$}{",
+}
+
+
+SHAPES = {"inputText": lambda t: {"inputText": t}, "id": lambda t: {"tapOn": {"id": t}},
+          "text": lambda t: {"tapOn": {"text": t}}, "see": lambda t: {"assertVisible": {"text": t}},
+          "scroll": lambda t: {"scrollUntilVisible": {"element": {"text": t}, "direction": "DOWN"}}}
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("text", SPEEDRUN_KEEPS)
+def test_flow_keeps_each_dollar_brace_as_text(text, shape):
+    cmd = SHAPES[shape](text)
+    y = flow([cmd])
+    key = "inputText" if shape == "inputText" else "id" if shape == "id" else "text"
+    assert f"{key}: {SPEEDRUN_KEEPS[text]}\n" in y and speedrun_refuses(y) == ""
+    assert speedrun_reads(yaml.safe_load(y)) == [cmd]
+
+
+def test_a_tuple_is_written_like_a_list():
+    assert flow([{"inputText": ("${x}",)}]) == "- inputText:\n  - \\${x}\n"
+
+
+@pytest.mark.parametrize("sel", [{"text": "${a}", "id": "${b}"}, {"text": "${a$", "id": "}x"}])
+def test_a_selector_log_line_runs_no_script(sel):
+    """Speedrun evaluates its log line too ("text", id: id): a ${ its own text closes with a $ stays closed."""
+    y = flow([{"tapOn": sel}])
+    assert speedrun_refuses(y) == "" and speedrun_reads(yaml.safe_load(y)) == [{"tapOn": sel}]
+
+
+@pytest.mark.parametrize("text", ["${x", "a${b$c}${", "${x}${y", "\\${x"])
+def test_a_dollar_brace_with_no_close_is_refused_before_speedrun_runs(text, tmp_path):
+    """Kept as text in its own field, but Speedrun's log line ("text", id: x) may close it with the next field."""
+    stub = tmp_path / "speedrun"
+    stub.write_text(f"#!/bin/sh\necho ran >> {tmp_path / 'ran'}\n")
+    stub.chmod(0o755)
+    res = SpeedrunDriver(str(stub), tmp_path / "srhome").do([{"inputText": text}])
+    assert not res.ok and "JavaScript" in res.message and not (tmp_path / "ran").exists()
+
+
+def test_the_sim_refuses_a_dollar_brace_speedrun_would_run():
+    for y in ("- inputText: ${x}\n", "- tapOn:\n    id: a${b}\n",
+              "- tapOn:\n    text: ${fetch(1)//\n    id: \"}\"\n"):  # the log line closes it: "${fetch(1)//", id: }
+        assert "JavaScript" in speedrun_refuses(y), y
+    assert speedrun_refuses("- inputText: ${x\n- inputText: \\${x\n") == ""
 
 
 def test_the_sim_refuses_what_speedrun_refuses():

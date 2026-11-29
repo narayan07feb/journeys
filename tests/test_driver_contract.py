@@ -211,9 +211,11 @@ def test_a_next_line_character_in_an_id_reaches_the_driver(kind, tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["fake", "speedrun"])
-@pytest.mark.parametrize("ch", ["\n", "\u2028", "\u2029", "\x07", "\x0b", "\x85\n\n", "@2", "'@2", "\"@2\n"])
+@pytest.mark.parametrize("ch", ["\n", "\u2028", "\u2029", "\x07", "\x0b", "\x85\n\n", "@2", "'@2", "\"@2\n",
+                                "${x}", "\\${x}", "${a$"])
 def test_a_line_break_or_control_character_in_an_id_reaches_the_driver(kind, ch, tmp_path):
-    """Speedrun's own YAML reader ends a quoted text at a line break and knows few escapes (the sim refuses so too)."""
+    """Speedrun's own YAML reader ends a quoted text at a line break and knows few escapes, and Speedrun runs
+    ${...} as JavaScript (the sim refuses so too)."""
     rid = "a" + ch + "b"
     app = {"app": "com.example.app", "start": "HOME", "screens": {
         "HOME": {"elements": [{"kind": "Button", "text": "Go", "id": rid, "to": "NEXT"}]},

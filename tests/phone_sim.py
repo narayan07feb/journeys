@@ -26,7 +26,7 @@ def speedrun_refuses(flow: str) -> str:
     """What real Speedrun's YAML reader (host/yaml.odin) does not read as PyYAML does, so the sim refuses
     it too: a line break other than \\n, a blank line (it ends a quoted text), an escape it does not know, and
     @<digit> (`speedrun do` swaps it for a look ref before reading; the sim refuses it even in quotes), anchors,
-    aliases, tags and duplicate keys."""
+    aliases, tags and duplicate keys; and a ${...} Speedrun would run as JavaScript."""
     if re.search(r"@\d", flow):
         return "No element @N: refs come from speedrun look"
     if any(c in flow for c in "\r\x85\u2028\u2029"):
@@ -52,7 +52,48 @@ def speedrun_refuses(flow: str) -> str:
             if len(keys) != len(set(keys)):
                 return "duplicate key"
             nodes += [x for kv in n.value for x in kv]
+    try:
+        speedrun_reads(yaml.safe_load(flow))
+    except _RunsScript as e:
+        return f"{e.args[0]!r}: Speedrun would run its ${{...}} as JavaScript"
     return ""
+
+
+class _RunsScript(Exception):
+    pass
+
+
+def _script_at(s: str, start: int):
+    rest = s[start:].split("$", 1)[0]  # up to the last } before the next $
+    return rest[:rest.rfind("}")] if "}" in rest else None
+
+
+def _sr_eval(s: str) -> str:
+    """Speedrun's eval (host/runner.odin): ${script} runs as JavaScript (the sim raises _RunsScript), then
+    \\${...} loses its backslash."""
+    for j in (m.start() for m in re.finditer(r"\$\{", s)):
+        if _script_at(s, j + 2) is not None and s[j - 1:j] != "\\":
+            raise _RunsScript(s)
+    out, i = [], 0
+    while (j := s.find("\\${", i)) >= 0:
+        script = _script_at(s, j + 3)
+        end = j + 1 if script is None else j + 4 + len(script)
+        out.append(s[i:end] if script is None else s[i:j] + s[j + 1:end])
+        i = end
+    return "".join(out) + s[i:]
+
+
+def speedrun_reads(x):
+    """Each text as Speedrun's commands see it after eval; its log line ("text", id: id) is evaluated too."""
+    if isinstance(x, str):
+        return _sr_eval(x)
+    if isinstance(x, list):
+        return [speedrun_reads(v) for v in x]
+    if isinstance(x, dict):
+        if isinstance(x.get("text"), str) and isinstance(x.get("id"), str):
+            _sr_eval(f'"{x["text"]}", id: {x["id"]}')
+        return {k: speedrun_reads(v) for k, v in x.items()}
+    return x
 
 
 class Phone:
@@ -148,7 +189,7 @@ class Phone:
         if args[0] == "do":
             if refused := speedrun_refuses(stdin):
                 return subprocess.CompletedProcess(args, 1, "", f"FAILED\n  {refused}")
-            res = self.app.do(yaml.safe_load(stdin))
+            res = self.app.do(speedrun_reads(yaml.safe_load(stdin)))
             return subprocess.CompletedProcess(args, 0 if res.ok else 1, "" if res.ok else f"FAILED\n  {res.message}", "")
         raise AssertionError(args)
 

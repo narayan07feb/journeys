@@ -39,27 +39,37 @@ _FlowDumper.add_representer(str, lambda d, v: d.represent_scalar(
     "tag:yaml.org,2002:str", v, style=None if v.isprintable() and not _REF.search(v) else '"'))
 
 
-def _check(x) -> None:
+# Speedrun runs ${...} as JavaScript when a } comes before the next $, and keeps \${...} as text without the \
+_JS = re.compile(r"\$\{(?=[^$]*\})")
+_OPEN = re.compile(r"\$\{[^$}]*\Z")  # no } and no $ after it: the next field in its log line may close it
+
+
+def _safe(x):
     if isinstance(x, str):
         if half := next((c for c in x if "\ud800" <= c <= "\udfff"), None):
             raise ValueError(f"{x!r}: Speedrun cannot take a UTF-16 surrogate (U+{ord(half):04X})")
-    elif isinstance(x, dict):
-        for k, v in x.items():
+        if _OPEN.search(x):
+            raise ValueError(f"{x!r}: Speedrun runs ${{...}} as JavaScript, and a ${{ with no }} or $ after it may run "
+                             "from its log line, which joins the fields. Type it in two parts (\"$\", then \"{...\"), "
+                             "or in a regex write [$]{")
+        return _JS.sub(r"\\${", x)
+    if isinstance(x, dict):
+        for k in x:
             if not (isinstance(k, str) and _KEY.fullmatch(k)):
                 raise ValueError(f"{k!r}: a command or field name for Speedrun is a word of letters, digits and _ "
                                  "(up to 64), like tapOn")
-            _check(v)
-    elif isinstance(x, list):
-        for v in x:
-            _check(v)
+        return {k: _safe(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_safe(v) for v in x]
+    return x
 
 
 def flow(commands: list) -> str:
     """The flow text for `speedrun do`, read back unchanged by Speedrun: ASCII only (any locale), one line per
-    text, and no @<digit> it would take for a look ref (as \\x40 in double quotes). ValueError for a text with
-    a UTF-16 surrogate, which no flow can carry, and for a key that is not a plain word."""
-    _check(commands)
-    text = yaml.dump(commands, Dumper=_FlowDumper, sort_keys=False, allow_unicode=False, width=math.inf)
+    text, no @<digit> it would take for a look ref (as \\x40 in double quotes), and no ${...} it would run as
+    JavaScript (as \\${...}). ValueError for a text with a UTF-16 surrogate, which no flow can carry, or with a
+    ${ and no } or $ after it, and for a key that is not a plain word."""
+    text = yaml.dump(_safe(commands), Dumper=_FlowDumper, sort_keys=False, allow_unicode=False, width=math.inf)
     return _REF.sub(r"\\x40", text)  # every @<digit> is in a double-quoted text, where \x40 reads as @
 
 
