@@ -235,7 +235,7 @@ def test_flow_keeps_each_dollar_brace_as_text(text, shape):
     cmd = SHAPES[shape](text)
     y = flow([cmd])
     key = "inputText" if shape == "inputText" else "id" if shape == "id" else "text"
-    assert f"{key}: {SPEEDRUN_KEEPS[text]}\n" in y.replace("- ", "  ") and speedrun_refuses(y) == ""
+    assert f"{key}: {SPEEDRUN_KEEPS[text]}\n" in y and speedrun_refuses(y) == ""
     assert speedrun_reads(yaml.safe_load(y)) == [cmd]
 
 
