@@ -1,10 +1,13 @@
 from pathlib import Path
 
 import pytest
+import yaml
 
 from journeys.drivers import speedrun
 from journeys.drivers.base import DriverError
-from journeys.drivers.speedrun import SpeedrunDriver, parse_look
+from journeys.actions import dump
+from journeys.drivers.speedrun import SpeedrunDriver, flow, parse_look
+from phone_sim import speedrun_refuses
 
 LOOK = '''android 1080x2400, 9 elements
 @1 Text "Sign in"
@@ -169,3 +172,47 @@ def test_an_unreadable_device_is_not_a_safe_one(tmp_path, monkeypatch):
     with pytest.raises(DriverError, match="cannot read the device"):
         d.start("com.example", "192.168.0.5:5555")
     assert started == []
+
+
+# Each line read back unchanged by Speedrun v0.4.14's own YAML reader (host/yaml.odin, built and run on the Mac);
+# it ends a quoted text at a line break and reads only the escapes 0 b t n f r e " \\ / space x u U.
+SPEEDRUN_READS = {
+    "a" + chr(0x85) + "b": 'text: "a\\x85b"',
+    "a" + chr(7) + "b": 'text: "a\\x07b"',
+    "a" + chr(0x0B) + "b": 'text: "a\\x0Bb"',
+    "a" + chr(0x2028) + "b": 'text: "a\\u2028b"',
+    "a" + chr(0x2029) + "b": 'text: "a\\u2029b"',
+    "a\nb": 'text: "a\\nb"',
+    "a\n\nb": 'text: "a\\n\\nb"',
+    "ab\n": 'text: "ab\\n"',
+    "a\tb": 'text: "a\\tb"',
+    "a\r\nb": 'text: "a\\r\\nb"',
+    "a" + chr(0xA0) + "b": 'text: "a' + chr(0xA0) + 'b"',
+    "a\\Nb": "text: a\\Nb",
+    "Settings": "text: Settings",
+    "": "text: \'\'",
+    " ".join(["word"] * 40): "text: " + " ".join(["word"] * 40),
+}
+
+
+@pytest.mark.parametrize("text", SPEEDRUN_READS)
+def test_flow_writes_each_text_as_speedrun_reads_it(text):
+    y = flow([{"tapOn": {"text": text}}])
+    assert y == "- tapOn:\n    " + SPEEDRUN_READS[text] + "\n"
+    assert yaml.safe_load(y) == [{"tapOn": {"text": text}}] and speedrun_refuses(y) == ""
+
+
+def test_the_sim_refuses_what_speedrun_refuses():
+    """The shared dump (Maestro reads it fine) writes these the way Speedrun's reader refuses or misreads."""
+    for text in ("a" + chr(0x85) + "b", "a" + chr(7) + "b", "a" + chr(0x0B) + "b", "a\nb", "a" + chr(0x2028) + "b"):
+        assert speedrun_refuses(dump([{"tapOn": {"text": text}}])), repr(text)
+    assert speedrun_refuses('- tapOn:\n    text: "a\\\\\\Nb"\n') and not speedrun_refuses('- tapOn:\n    text: "a\\\\Nb"\n')
+
+
+def test_a_lone_utf16_half_is_refused_before_speedrun_runs(tmp_path):
+    stub = tmp_path / "speedrun"
+    stub.write_text(f"#!/bin/sh\necho ran >> {tmp_path / 'ran'}\n")
+    stub.chmod(0o755)
+    d = SpeedrunDriver(str(stub), tmp_path / "srhome")
+    res = d.do([{"tapOn": {"text": "a" + chr(0xD800) + "b"}}])
+    assert not res.ok and "U+D800" in res.message and not (tmp_path / "ran").exists()

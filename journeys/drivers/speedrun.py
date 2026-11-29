@@ -5,19 +5,54 @@ so its sessions, logs and update checks stay out of the user's real home.
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import shutil
 import subprocess
 from pathlib import Path
 
-from ..actions import dump
+import yaml
+
+from ..actions import _Dumper
 from .adb import AdbDriver
 from .base import CommandResult, DriverError, Element, Screen, changes_allowed
 
 _LINE = re.compile(r'^(@\d+)\s+(\S+)(.*)$')
 _TOKEN = re.compile(r'\s*(?:"((?:[^"\\]|\\.)*)"|#(\S+)|(\w+)="(?:[^"\\]|\\.)*"|(\S+))')
 _ESC = re.compile(r'\\(.)')
+
+
+class _FlowDumper(_Dumper):
+    """Speedrun's own YAML reader ends a quoted text at a line break and reads only the escapes
+    0 b t n f r e " \\ (and \\x, \\u): a text with any character that is not printable goes in double
+    quotes on one line, each such character as one of those escapes."""
+    ESCAPE_REPLACEMENTS = {c: e for c, e in _Dumper.ESCAPE_REPLACEMENTS.items() if e in '0btnfre"\\'}
+
+
+_FlowDumper.add_representer(str, lambda d, v: d.represent_scalar("tag:yaml.org,2002:str", v,
+                                                                 style=None if v.isprintable() else '"'))
+
+
+def _texts(x):
+    if isinstance(x, str):
+        yield x
+    elif isinstance(x, dict):
+        for k, v in x.items():
+            yield from _texts(k)
+            yield from _texts(v)
+    elif isinstance(x, list):
+        for v in x:
+            yield from _texts(v)
+
+
+def flow(commands: list) -> str:
+    """The flow text for `speedrun do`, read back unchanged by Speedrun's reader. ValueError for a text
+    with a lone UTF-16 half, which no UTF-8 flow can carry."""
+    for t in _texts(commands):
+        if half := next((c for c in t if "\ud800" <= c <= "\udfff"), None):
+            raise ValueError(f"{t!r}: Speedrun cannot take a lone UTF-16 half (U+{ord(half):04X})")
+    return yaml.dump(commands, Dumper=_FlowDumper, sort_keys=False, allow_unicode=True, width=math.inf)
 
 
 def _unquote(s: str) -> str:
@@ -148,8 +183,11 @@ class SpeedrunDriver(AdbDriver):
         return parse_look(p.stdout)
 
     def do(self, commands: list) -> CommandResult:
-        flow = dump(commands)
-        p = self._sr("do", "-", stdin=flow)
+        try:
+            text = flow(commands)
+        except ValueError as e:
+            return CommandResult(False, str(e))
+        p = self._sr("do", "-", stdin=text)
         out = (p.stdout + p.stderr).strip()
         if p.returncode == 0:
             return CommandResult(True, out)
