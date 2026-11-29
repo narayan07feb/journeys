@@ -229,8 +229,15 @@ SPEEDRUN_KEEPS = {
 def test_flow_keeps_each_dollar_brace_as_text(text, field):
     cmd = {"inputText": text} if field == "inputText" else {"tapOn": {field: text}}
     y = flow([cmd])
-    assert SPEEDRUN_KEEPS[text] in y and speedrun_refuses(y) == ""
+    assert y.splitlines()[-1].endswith(f"{field}: {SPEEDRUN_KEEPS[text]}") and speedrun_refuses(y) == ""
     assert speedrun_reads(yaml.safe_load(y)) == [cmd]
+
+
+@pytest.mark.parametrize("sel", [{"text": "${a}", "id": "${b}"}, {"text": "${a$", "id": "}x"}])
+def test_a_selector_log_line_runs_no_script(sel):
+    """Speedrun evaluates its log line too ("text", id: id): a ${ its own text closes with a $ stays closed."""
+    y = flow([{"tapOn": sel}])
+    assert speedrun_refuses(y) == "" and speedrun_reads(yaml.safe_load(y)) == [{"tapOn": sel}]
 
 
 @pytest.mark.parametrize("text", ["${x", "a${b$c}${", "${x}${y", "\\${x"])

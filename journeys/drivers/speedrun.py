@@ -49,8 +49,9 @@ def _safe(x):
         if half := next((c for c in x if "\ud800" <= c <= "\udfff"), None):
             raise ValueError(f"{x!r}: Speedrun cannot take a UTF-16 surrogate (U+{ord(half):04X})")
         if _OPEN.search(x):
-            raise ValueError(f"{x!r}: Speedrun runs ${{...}} as JavaScript; a ${{ with no }} after it may run from "
-                             "Speedrun's log line, which joins the fields")
+            raise ValueError(f"{x!r}: Speedrun runs ${{...}} as JavaScript, and a ${{ with no }} or $ after it may run "
+                             "from its log line, which joins the fields. Type it in two parts (\"$\", then \"{...\"), "
+                             "or in a regex write [$]{")
         return _JS.sub(r"\\${", x)
     if isinstance(x, dict):
         for k in x:
