@@ -359,7 +359,7 @@ SHARED = {"app": "com.example.app", "start": "HOME", "screens": {
 @pytest.mark.parametrize("kind", ["fake", "speedrun"])
 def test_speedrun_look_names_no_id_two_views_share(kind, tmp_path):
     """Speedrun's look prints #id only when one view on the screen has it (session.odin:777). Rows with a text keep
-    their selector; an icon row with only a shared id gets none on Speedrun, so heal and tap-all skip it."""
+    their selector; an icon row with only a shared id has none on Speedrun (tap-all never taps a label-less row)."""
     from journeys.appmap import AppMap, Rule, ScreenDef
     from journeys.heal import selector
     d = hooked(kind, Phone(SHARED), tmp_path)

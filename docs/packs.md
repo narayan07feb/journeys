@@ -50,6 +50,7 @@ tap_all:
   deny: [{text: "/(?i)delete account/"}, {id: logout_button}]   # never tapped (rules as for screens);
                                     # a text rule also reads the id's name (delete_account, btnDelete);
                                     # an element with the same text or id as a denied one is skipped too;
+                                    # speedrun driver: not for an id two views share (README, below the driver table);
                                     # rule values are quoted text, and a broken
                                     # rule stops tap-all until validate passes
 ```
