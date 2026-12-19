@@ -363,3 +363,73 @@ def test_a_step_maestro_cannot_run_fails_cleanly_in_a_journey(step, says, tappab
     store = Store(tmp_path / "state")
     out, = Runner(pack, d, store, store.new_run(), heal=False).run_all([pack.journeys["nope"]])
     assert out.status == "failed" and says in out.message, out.message
+
+
+SHARED = {"app": "com.example.app", "start": "HOME", "screens": {
+    "HOME": {"elements": [{"kind": "Button", "text": "Alpha", "id": "com.example.app:id/row", "to": "P1"},
+                          {"kind": "Button", "text": "Beta", "id": "com.example.app:id/row", "to": "P2"},
+                          {"kind": "Button", "text": "", "id": "com.example.app:id/icon", "to": "P3"},
+                          {"kind": "Button", "text": "", "id": "com.example.app:id/icon", "to": "P4"}]},
+    **{f"P{i}": {"elements": [{"kind": "Text", "text": f"Page {i}"}]} for i in range(1, 5)}}}
+
+
+@pytest.mark.parametrize("kind", ["fake", "speedrun"])
+def test_speedrun_look_names_no_id_two_views_share(kind, tmp_path):
+    """Speedrun's look prints #id only when one view on the screen has it (session.odin:777). Rows with a text keep
+    their selector; an icon row with only a shared id has none on Speedrun (tap-all never taps a label-less row)."""
+    from journeys.appmap import AppMap, Rule, ScreenDef
+    from journeys.heal import selector
+    d = hooked(kind, Phone(SHARED), tmp_path)
+    d.start("com.example.app", "emulator-5554")
+    assert d.do(["launchApp"]).ok
+    scr = d.look()
+    sels = [selector(e, scr) for e in scr.elements]
+    assert sels[:2] == ["Alpha", "Beta"]
+    rows = AppMap(screens={"LIST": ScreenDef("LIST", all=[Rule(id="row")])})
+    if kind == "speedrun":
+        assert [e.id for e in scr.elements] == ["", "", "", ""] and sels[2:] == [None, None]
+        assert rows.identify(scr).name is None  # a map rule on a shared id never matches on Speedrun
+    else:
+        assert sels[2:] == [{"id": "icon", "index": 0}, {"id": "icon", "index": 1}]
+        assert rows.identify(scr).name == "LIST"
+
+
+def test_speedrun_look_counts_an_id_over_the_whole_screen(tmp_path):
+    """Speedrun counts ids over the whole hierarchy, not over the part on screen after a scroll."""
+    app = {"app": "com.example.app", "start": "HOME", "screens": {"HOME": {"elements": [
+        {"kind": "Button", "text": "A", "id": "com.example.app:id/x"}, {"kind": "Text", "text": "B"},
+        {"kind": "Button", "text": "C", "id": "com.example.app:id/x"}]}}}
+    d = hooked("speedrun", Phone(app, page=2), tmp_path)
+    d.start("com.example.app", "emulator-5554")
+    assert d.do(["launchApp"]).ok and [(e.text, e.id) for e in d.look().elements] == [("A", ""), ("B", "")]
+
+
+@pytest.mark.parametrize("kind", ["fake", "speedrun"])
+def test_known_gap_a_deny_rule_cannot_see_an_id_speedrun_hides(kind, tmp_path):
+    """KNOWN GAP (README): two "OK" buttons share id delete_account. Speedrun's look shows no id for them, so
+    neither an id rule nor a text rule on the id's name denies them, and tap-all would tap them."""
+    from journeys.appmap import Rule
+    from journeys.heal import tap_targets
+    app = {"app": "a.b", "start": "H", "screens": {"H": {"elements": [
+        {"kind": "Button", "text": "OK", "id": "a.b:id/delete_account"},
+        {"kind": "Button", "text": "OK", "id": "a.b:id/delete_account"},
+        {"kind": "Button", "text": "Help", "id": "a.b:id/help"}]}}}
+    d = hooked(kind, Phone(app), tmp_path)
+    d.start("a.b", "emulator-5554")
+    assert d.do(["launchApp"]).ok
+    scr = d.look()
+    for deny in ([Rule(id="delete_account")], [Rule(text="/(?i).*delete account.*/")]):
+        got = [e.text for e in tap_targets(scr, deny, 99)]
+        assert got == (["OK", "OK", "Help"] if kind == "speedrun" else ["Help"]), deny
+
+
+def test_speedrun_look_lists_no_text_without_a_label_or_naming_id(tmp_path):
+    """session.odin:778-780: a Text with no label is listed only when its id names it (Android ":id/" ids do not)."""
+    app = {"app": "a.b", "start": "H", "screens": {"H": {"elements": [
+        {"kind": "Text", "text": "", "id": "a.b:id/lbl"}, {"kind": "Text", "text": "", "id": "a.b:id/lbl"},
+        {"kind": "Text", "text": "", "id": "a.b:id/one"}, {"kind": "Text", "text": "", "id": "badge"},
+        {"kind": "Text", "text": "Hi"}, {"kind": "Button", "text": "Go", "id": "a.b:id/one"}]}}}
+    d = hooked("speedrun", Phone(app), tmp_path)
+    d.start("a.b", "emulator-5554")
+    assert d.do(["launchApp"]).ok  # a dropped Text still counts: the Button's id is shared, so not shown
+    assert [(e.text, e.id) for e in d.look().elements] == [("", "badge"), ("Hi", ""), ("Go", "")]
