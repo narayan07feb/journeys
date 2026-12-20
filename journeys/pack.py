@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import yaml
+
 from . import yamlio
 from .actions import QUOTE, ActionError, to_commands, to_selector
 from .appmap import KINDS, AppMap, Rule
@@ -288,7 +290,7 @@ class Pack:
                     self.errors.append(f"{at}: goto {s.arg}: the map has no path from {here}")
                 if s.kind in ("expect", "goto"):
                     here = s.arg if s.arg in self.map.screens else None
-                elif s.kind in ("do", "input", "hook"):
+                elif s.kind in ("do", "input", "hook", "flow"):
                     here = None  # an action may move to another screen
                 try:
                     if s.kind == "do":
@@ -299,6 +301,8 @@ class Pack:
                     self.errors.append(f"{at}: {e}")
                 if s.kind == "hook":
                     self._check_hook_ref(at, s.arg, None)
+                if s.kind == "flow":
+                    self._check_flow(at, s.arg)
                 if s.kind == "event":
                     events_at.append(at)
                 if s.kind == "event" and not self.events:
@@ -333,6 +337,34 @@ class Pack:
             self._check_script(f"hook {name}", self.hooks[name], ats)
         if self.events:
             self._check_script("events.check", self.events, events_at)
+
+    def _check_flow(self, at: str, arg) -> None:
+        """flow: PATH, or {path, timeout_s, env}: a team's Maestro file, run as it is."""
+        if self.driver and self.driver != "maestro":
+            self.errors.append(f"{at}: a flow step runs a Maestro file: it needs driver: maestro, not {self.driver}")
+        a = {"path": arg} if isinstance(arg, str) else arg
+        if not isinstance(a, dict) or set(a) - {"path", "timeout_s", "env"} or not isinstance(a.get("path"), str):
+            self.errors.append(f"{at}: flow is a path, or {{path: ..., timeout_s: ..., env: {{...}}}}, not {arg!r}")
+            return
+        t, env = a.get("timeout_s", 1), a.get("env", {})
+        if type(t) is not int or t < 1:
+            self.errors.append(f"{at}: flow timeout_s is a whole number of seconds from 1, not {t!r}")
+        if not isinstance(env, dict) or not all(isinstance(k, str) and re.fullmatch(r"[A-Za-z_]\w*", k)
+                                                and isinstance(v, str) for k, v in env.items()):
+            self.errors.append(f"{at}: flow env is a map of NAME: \"text\", not {env!r}; {QUOTE}")
+        f = self.root / a["path"]
+        if not f.is_file():
+            self.errors.append(f"{at}: flow {a['path']} is not a file (paths start at the pack folder)")
+            return
+        try:
+            head = next(iter(yaml.safe_load_all(f.read_text(encoding="utf-8"))), None)
+        except (OSError, ValueError, yaml.YAMLError) as e:
+            self.errors.append(f"{at}: flow {a['path']} cannot be read: {e}")
+            return
+        app = head.get("appId") if isinstance(head, dict) else None
+        if isinstance(app, str) and "${" not in app and app not in (self.app, *self.app_packages):
+            self.errors.append(f"{at}: flow {a['path']} is for {app}, the pack is for {self.app}: its crashes "
+                               "would not be seen")
 
     def _check_script(self, what: str, argv, ats: list[str]) -> None:
         """A used script must run. Used only by drafts: the error names each draft, so it stops only those."""

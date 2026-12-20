@@ -9,7 +9,7 @@ from .actions import BARE, FOREIGN
 
 YAML_WORDS = "YAML reads a bare on, off, yes or no as true or false: quote it"
 
-KINDS = ("expect", "goto", "see", "not_see", "do", "input", "hook", "event")
+KINDS = ("expect", "goto", "see", "not_see", "do", "input", "hook", "event", "flow")
 
 
 @dataclass
@@ -32,6 +32,7 @@ class Journey:
     clear_state: bool = False
     line: int = 1
     after: list = field(default_factory=list)  # hooks run when the journey ends, passed or failed
+    left_out: list[str] = field(default_factory=list)  # what its import could not take from the flow
 
 
 def load_journeys(path: Path) -> tuple[list[Journey], list[str]]:
@@ -94,9 +95,12 @@ def load_journeys(path: Path) -> tuple[list[Journey], list[str]]:
             errors.append(f"{yamlio.where(path, item)}: journey {item['name']} has no steps")
             ok = False
         if ok:
+            # a team's flow launches the app itself; an asked-for clear_state still needs the launch
+            launch = bool(start.get("clear_state")) or not steps or any(s.kind != "flow" for s in steps)
+            lost = item.get("left_out") or []
             out.append(Journey(
                 str(item["name"]), path, steps, [str(t) for t in tags],
-                bool(start.get("launch", True)), bool(start.get("clear_state", False)),
-                item.get(yamlio.LINE, 1), after,
+                bool(start.get("launch", launch)), bool(start.get("clear_state", False)),
+                item.get(yamlio.LINE, 1), after, [str(n) for n in (lost if isinstance(lost, list) else [lost])],
             ))
     return out, errors

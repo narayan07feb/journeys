@@ -68,6 +68,7 @@ def test_export_to_maestro_and_import_back(pack_dir, tmp_path, capsys):
     notes = capsys.readouterr().out
     assert "command 6" in notes and "command 7" in notes
     draft = yaml.safe_load((pack_dir / "drafts" / "login.yaml").read_text())
+    assert [n.split(":")[0] for n in draft.pop("left_out")] == ["login.yaml command 6", "login.yaml command 7"]
     assert draft == {"name": "login", "tags": ["imported"], "start": {"launch": True, "clear_state": True},
                      "steps": [{"do": [{"tap": "Sign in"}, {"tap": {"id": "email"}}, {"type": "me@example.com"}]},
                                {"see": "/Welcome.*/"}, {"do": [{"press": "enter"}]}]}

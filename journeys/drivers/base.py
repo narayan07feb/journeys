@@ -45,6 +45,8 @@ class DriverError(Exception):
 
 
 class Driver(ABC):
+    log_delay_s = 0.0  # how long a crash may take to reach the log app_errors reads
+
     @abstractmethod
     def start(self, app_id: str, serial: str | None = None) -> None: ...
 
@@ -71,6 +73,19 @@ class Driver(ABC):
     def crash_log(self) -> str:
         """Recent crash lines, read-only (never clears any buffer). Optional."""
         return ""
+
+    def errors_mark(self):
+        """A point in time for app_errors (the device's clock, not this computer's)."""
+        raise DriverError("this driver cannot read the app's crashes")
+
+    def app_errors(self, since, packages: set[str]) -> str:
+        """The log of the packages' crashes and ANRs since errors_mark(), "" when there was none. Raises
+        DriverError when it cannot tell: that is never "none"."""
+        raise DriverError("this driver cannot read the app's crashes")
+
+    def run_flow(self, path: Path, env: dict[str, str], timeout_s: int) -> CommandResult:
+        """Run a team's own flow file as it is."""
+        raise DriverError("a flow step runs a Maestro file: it needs the maestro driver")
 
     def is_emulator(self) -> bool:
         return False

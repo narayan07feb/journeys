@@ -183,4 +183,9 @@ def import_flow(path: Path, app: str | None = None) -> tuple[dict, list[str]]:
     if not steps:
         steps.append({"do": ["wait_idle"]})
         notes.append(f"{path.name}: no command could be imported; the draft holds a placeholder step")
-    return {"name": slug(path.stem), "tags": ["imported"], "start": start, "steps": steps}, notes
+    draft = {"name": slug(path.stem), "tags": ["imported"], "start": start, "steps": steps}
+    lost = [n for n in notes if "left out" in n or "no command could be imported" in n
+            or "the flow is for" in n]  # another app's flow: the draft would run in the pack's app
+    if lost:  # kept in the draft's file: promote-journey refuses it until a person dealt with them
+        draft["left_out"] = lost
+    return draft, notes

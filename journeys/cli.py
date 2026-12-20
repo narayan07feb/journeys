@@ -264,6 +264,8 @@ def cmd_run(args) -> int:
             line += f"  (changes: {', '.join(o.changes)})"
         if o.failure:
             line += f"  {o.failure}: {o.message}"
+        elif o.message:
+            line += f"  {o.message}"
         print(line)
     for h in run.data.get("hooks", []):
         print(f"{h['status']:7} set {h['phase']}: hook {h['hook']}" + (f"  {h['message']}" if h["message"] else ""))
@@ -506,7 +508,7 @@ def cmd_new(args) -> int:
 def cmd_promote_journey(args) -> int:
     from .authoring import promote_journey
     pack = _load(args)
-    print(f"promoted: {promote_journey(pack, args.name)}")
+    print(f"promoted: {promote_journey(pack, args.name, args.accept_lossy)}")
     _log(args, pack, "journey.promote", journey=args.name)
     return 0
 
@@ -631,6 +633,7 @@ def parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_new)
     s = sub.add_parser("promote-journey", help="move a valid draft into journeys/")
     s.add_argument("name")
+    s.add_argument("--accept-lossy", action="store_true", help="also a draft whose import left commands out")
     s.set_defaults(fn=cmd_promote_journey)
     s = sub.add_parser("export", help="write a journey as another tool's test (maestro flow, appium WebdriverIO spec)")
     s.add_argument("format", choices=["maestro", "appium"])

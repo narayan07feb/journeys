@@ -37,8 +37,8 @@ def same_steps(a: Journey, b: Journey) -> bool:
         (b.launch, b.clear_state, [(s.kind, s.arg) for s in b.steps], b.after)
 
 
-def promote_journey(pack: Pack, name: str) -> str:
-    """Move a valid draft into journeys/. Refuses errors, duplicates and shared draft files."""
+def promote_journey(pack: Pack, name: str, accept_lossy: bool = False) -> str:
+    """Move a valid draft into journeys/. Refuses errors, duplicates, shared draft files and lossy imports."""
     d = pack.drafts.get(name)
     if not d:
         broken = [e for e in pack.errors if e.startswith(str(pack.root / "drafts" / name) + ".")]
@@ -49,6 +49,11 @@ def promote_journey(pack: Pack, name: str) -> str:
         raise PackError(f"draft {name} has errors; fix them first:\n" + "\n".join(errs))
     if sum(j.file == d.file for j in pack.drafts.values()) > 1:
         raise PackError(f"{d.file} holds more than one draft: give {name} its own file first")
+    if d.left_out and not accept_lossy:
+        raise PackError(f"draft {name} is not the whole flow: its import left out {len(d.left_out)} thing(s):\n"
+                        + "\n".join(f"  {n}" for n in d.left_out)
+                        + f"\nadd them to its steps and delete left_out: from {d.file}, run the flow unchanged with a "
+                        "flow: step, or pass --accept-lossy")
     twin = next((j.name for j in pack.journeys.values() if same_steps(j, d)), None)
     if twin:
         raise PackError(f"draft {name} has the same steps as journey {twin}: a duplicate, not promoted")

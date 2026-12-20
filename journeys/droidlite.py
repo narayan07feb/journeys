@@ -103,7 +103,8 @@ def cmd_run(pack: Pack, case_id: str) -> int:
             f = store.failure(o.failure) or {}
             line = {"file": f.get("file"), "line": f.get("line")}
         msg = o.message or (f"changes: {', '.join(o.changes)}" if o.changes else "")
-        emit(case=o.name, label=o.name, status=o.status, message=msg,
+        status = "failed" if o.status == "unverified" else o.status  # Droid Lite has no such status; msg says why
+        emit(case=o.name, label=o.name, status=status, message=msg,
              file=line.get("file") or str(j.file), line=line.get("line") or j.line)
 
     run = None

@@ -15,7 +15,7 @@ PAGE = """<!doctype html><html><head><meta charset="utf-8">
 @media (prefers-color-scheme:dark){:root{--bg:#111;--fg:#eee;--muted:#999;--ok:#3fb950;--bad:#f85149;--line:#333;--bar:#30363d}}
 body{background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,sans-serif;margin:0 auto;max-width:1000px;padding:16px}
 h1{font-size:20px;margin:0 0 8px}h2{font-size:16px;margin:28px 0 6px}h3{font-size:14px;margin:14px 0 4px}
-.muted{color:var(--muted)}.passed{color:var(--ok)}.failed{color:var(--bad)}
+.muted{color:var(--muted)}.passed{color:var(--ok)}.failed,.unverified{color:var(--bad)}
 nav a{color:inherit;margin-right:14px;font-size:14px}
 .wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}
 th{text-align:left;color:var(--muted);font-weight:500;padding:4px 8px 4px 0}

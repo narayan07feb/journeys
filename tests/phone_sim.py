@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import time
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
@@ -111,6 +112,8 @@ class Phone:
         self.focus: str | None = None      # a window other than the app's, e.g. a dialog
         self.keyboard = False
         self.settings: dict[str, str] = {}
+        self.events = [f"{time.time() - 60:.3f}  1000  1200 I am_proc_start: [0,122,10001,com.other,,]"]
+        self.crashes_seen = 0
 
     # what the phone shows
     def _elements(self):
@@ -121,12 +124,19 @@ class Phone:
     def adb(self, *args: str, timeout: int = 60) -> subprocess.CompletedProcess:
         if args[:2] == ("exec-out", "screencap"):
             return _done(b"\x89PNG fake")
+        if args[0] == "logcat" and "events" in args:
+            for _ in range(self.app.crashes - self.crashes_seen):
+                self.events.append(f"{time.time():.3f}  1000  1200 I am_crash: [123,0,{self.pkg},0,java.lang.Error,x,A.java,1]")
+            self.crashes_seen = self.app.crashes
+            return _done("--------- beginning of events\n" + "\n".join(self.events) + "\n")
         if args[0] == "logcat":
             return _done(self.app.crash_log())
         if args[0] != "shell":
             return _done(b"", 1)
         cmd = " ".join(args[1:])
         self.shell_log.append(cmd)
+        if cmd == "date +%s.%N":
+            return _done(f"{time.time():.9f}\n")
         if cmd == "ps -A -o NAME" and not self.ps_works:
             return _done(b"", 1)
         if cmd == "ps -A -o NAME":

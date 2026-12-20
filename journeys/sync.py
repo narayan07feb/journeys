@@ -388,8 +388,8 @@ def _import(pack: Pack, f: str, text: str, state: dict, notes: list[str], dest: 
         listed = isinstance(old, list) and len(old) == 1 and isinstance(old[0], dict)  # `- name: x` form
         old = old[0] if listed else old
         if isinstance(old, dict):
-            draft = {**{k: v for k, v in old.items() if k not in ("steps", "start")},
-                     "steps": draft["steps"], "start": draft["start"], "name": draft["name"]}
+            draft = {**{k: v for k, v in old.items() if k not in ("steps", "start", "left_out")},
+                     **{k: v for k, v in draft.items() if k != "tags"}}
         if listed:
             draft = [draft]
     notes += [f"{f}: {n}" for n in more]  # a dry run shows the same notes
@@ -404,8 +404,7 @@ def _import(pack: Pack, f: str, text: str, state: dict, notes: list[str], dest: 
     j = loaded.journeys.get(draft["name"]) or loaded.drafts.get(draft["name"])
     state[f] = {"journey": draft["name"], "hash": _sha(text), "journey_hash": journey_hash(j) if j else None,
                 "empty": any("no command could be imported" in n for n in more),
-                "left_out": [n for n in more if "left out" in n or "no command could be imported" in n
-                             or "the flow is for" in n]}  # another app's flow: replacing it changes its appId
+                "left_out": draft.get("left_out", [])}
     return draft["name"]
 
 
