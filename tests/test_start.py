@@ -100,7 +100,7 @@ def test_a_crash_on_the_way_fails_the_journey_even_after_the_restart(go):
 @pytest.mark.parametrize("start,launches,said", [
     ("restart", ["launchApp"], "restart"), ({"launch": True}, ["launchApp"], "restart"),
     ("clean", [LAUNCHES[1]], "clean"), ({"clear_state": True}, [LAUNCHES[1]], "clean"),
-    ({"launch": False}, [], "none"), ("auto", [], "current"), ({"clear_state": False}, [], "current")])
+    ({"launch": False}, [], "none"), ("auto", [], "current"), ({"clear_state": False}, ["launchApp"], "restart"), ({}, ["launchApp"], "restart")])
 def test_restart_and_clean_only_when_asked(go, start, launches, said):
     go({"expect": "SETTINGS-HOME"})
     out = go({"expect": "SETTINGS-HOME"}, start=start)
@@ -161,3 +161,88 @@ esac
     assert ("-s emu-1 install -r app.apk" not in calls) is skips
     assert calls[-1] == "-s emu-1 shell echo ready"  # the other steps always run
     assert ("skipped: app.apk is already on emu-1" in capsys.readouterr().out) is skips
+
+
+def _edges(go, change):
+    f = go.root / "map" / "edges.yaml"
+    f.write_text(yaml.safe_dump({"edges": change(yaml.safe_load(f.read_text())["edges"])}))
+
+
+@pytest.mark.parametrize("heal", [False, True])
+@pytest.mark.parametrize("act", ["launch", {"launch": {"clear_state": True}}, "stop"])
+def test_the_walk_to_the_first_screen_never_launches_stops_or_clears(go, act, heal):
+    go({"expect": "SETTINGS-HOME"})
+    _edges(go, lambda es: [{**e, "do": [act, *e["do"]]} if e["to"] == "SETTINGS-SEARCH" else e for e in es])
+    out = go({"expect": "SETTINGS-SEARCH"}, heal=heal)
+    assert out.status == "failed" and "expected screen SETTINGS-SEARCH, on SETTINGS-HOME" in out.message
+    assert go.launches[0] == "launchApp" and LAUNCHES[1] not in go.launches
+
+
+def test_another_app_that_looks_like_the_first_screen_fails(go):
+    go.d.app["screens"]["HOME"]["package"] = "com.other"
+    for goal in ("SETTINGS-HOME", "SETTINGS-ABOUT"):
+        out = go({"expect": goal})
+        assert out.status == "failed" and "com.other is on screen, not com.android.settings" in out.message
+        assert not [c for c in go.d.log if isinstance(c, dict) and "tapOn" in c]
+
+
+def test_a_broken_way_after_the_restart_names_both_screens(go):
+    go.d.app["screens"]["HOME"]["elements"] = [e for e in go.d.app["screens"]["HOME"]["elements"]
+                                               if not e["text"].startswith("About")]
+    out = go({"expect": "SETTINGS-ABOUT"})
+    assert "on SETTINGS-HOME after a restart, on the way to SETTINGS-ABOUT: Element not found" in out.message
+
+
+def test_a_launch_step_after_the_hook_is_enough_and_a_failed_launch_is_not(go, monkeypatch):
+    go({"hook": "note"}, {"do": ["launch"]}, {"expect": "SETTINGS-HOME"}, start={"launch": False})
+    assert go({"expect": "SETTINGS-HOME"}, same_run=go.runner).start == "current"
+    go({"expect": "SETTINGS-HOME"}, after=["note"], same_run=go.runner)
+    from journeys.drivers.base import CommandResult
+    with monkeypatch.context() as m:
+        m.setattr(go.d, "do", lambda cmds: CommandResult(False, "no"))
+        assert go({"expect": "SETTINGS-HOME"}, start="restart", same_run=go.runner).status == "failed"
+    assert go({"expect": "SETTINGS-HOME"}, same_run=go.runner).start == "restart"
+
+
+def test_a_stop_before_the_start_is_decided_says_none_and_a_secret_never_changes_the_word(go, monkeypatch):
+    from journeys.results import mask, set_secrets
+    monkeypatch.setattr(go.d, "foreground_app", lambda: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        go({"expect": "SETTINGS-HOME"})
+    assert go.store.run(go.runner.run.id)["journeys"][0]["start"] == "none"
+    set_secrets(["start"])
+    try:
+        assert mask({"start": "restart"}) == {"start": "restart"} and "start" not in mask({"start": "my start"})["start"]
+    finally:
+        set_secrets([])
+
+
+def test_sync_sees_a_changed_start_and_keeps_old_hashes(tmp_path):
+    from journeys.sync import journey_hash
+
+    def load(start):
+        f = tmp_path / "j.yaml"
+        f.write_text(f"name: j\nstart: {start}\nsteps:\n  - see: Hi\n")
+        return journey_hash(load_journeys(f)[0][0])
+    assert load("restart") == load("{launch: true, clear_state: false}") != load("auto")
+
+
+def test_export_says_that_auto_is_lost(go, capsys):
+    go({"expect": "SETTINGS-HOME"})
+    for start, said in (("auto", True), ("restart", False)):
+        go({"expect": "SETTINGS-HOME"}, start=start)
+        capsys.readouterr()
+        assert main(["--pack", str(go.root), "export", "maestro", "j"]) == 0
+        assert ("start: auto walks to SETTINGS-HOME" in capsys.readouterr().err) is said
+
+
+@pytest.mark.parametrize("step", [
+    "[./adb, -s, '{serial}', shell, touch, install, app.apk]", "[./adb, -s, '{serial}', install, --user, '10', -r, app.apk]"])
+def test_install_never_probes_for_a_step_that_is_not_a_plain_install(pack_dir, tmp_path, step):
+    (pack_dir / "app.apk").write_bytes(b"x")
+    (pack_dir / "adb").write_text('#!/bin/sh\necho "$*" >> calls\n')
+    (pack_dir / "adb").chmod(0o755)
+    f = pack_dir / "pack.yaml"
+    f.write_text(f.read_text() + f"install:\n  - {step}\n")
+    assert main(["--pack", str(pack_dir), "--state", str(tmp_path / "s"), "install", "--serial", "emu-1"]) == 0
+    assert len((pack_dir / "calls").read_text().splitlines()) == 1

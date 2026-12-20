@@ -404,11 +404,12 @@ def cmd_steps(args) -> int:
     env = {**os.environ, "JOURNEYS_SERIAL": serial or "", "JOURNEYS_APP": pack.app}
     for argv in steps:
         argv = [str(a).replace("{serial}", serial or "") for a in argv]
-        apks = [a for a in argv if a.endswith(".apk")]
-        if args.cmd == "install" and Path(argv[0]).name == "adb" and "install" in argv and len(apks) == 1:
+        n = 3 if argv[1:2] == ["-s"] else 1  # only a plain `adb [-s S] install [-r -t -d -g] X.apk` may be skipped
+        if args.cmd == "install" and Path(argv[0]).name == "adb" and argv[n:n + 1] == ["install"] \
+                and argv[-1].endswith(".apk") and set(argv[n + 1:-1]) <= {"-r", "-t", "-d", "-g"}:
             from .drivers.adb import same_build
-            if same_build(argv[:argv.index("install")], pack.app, pack.root / apks[0], pack.root):
-                print(f"skipped: {apks[0]} is already on {serial}", flush=True)
+            if same_build(argv[:n], pack.app, pack.root / argv[-1], pack.root):
+                print(f"skipped: {argv[-1]} is already on {serial}", flush=True)
                 continue
         print("$ " + " ".join(argv), flush=True)
         try:
@@ -537,6 +538,9 @@ def cmd_export(args) -> int:
         flow, notes = export(pack, j)
     except ActionError as e:
         raise PackError(f"{j.name}: {e}") from None
+    if j.auto and j.steps[0].kind == "expect":
+        notes.append(f"{j.file.name}:{j.line}: start: auto walks to {j.steps[0].arg} in Journeys; the test launches the "
+                     "app and expects that screen at once")
     if args.out:
         try:
             out = open(args.out, "x")  # never over the team's file

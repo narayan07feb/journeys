@@ -49,7 +49,7 @@ class JourneyOutcome:
     failure: str | None = None
     message: str = ""
     changes: list[str] = field(default_factory=list)  # proposals made by detours
-    start: str = ""  # current, restart, clean, or none (Journeys did not start the app)
+    start: str = "none"  # current, restart, clean, or none (Journeys did not start the app)
 
 
 class Runner:
@@ -106,7 +106,7 @@ class Runner:
         return outs
 
     def journey(self, j: Journey) -> JourneyOutcome:
-        out = JourneyOutcome(j.name, start="" if j.auto else "none" if not j.launch else
+        out = JourneyOutcome(j.name, start="none" if j.auto or not j.launch else
                              "clean" if j.clear_state else "restart")
         self._journey, self._out = j, out
         self.run.data["journeys"].append(asdict(out))
@@ -114,7 +114,6 @@ class Runner:
         if j.auto:
             steps = [Step("start", "auto", j.line)] + steps
         elif j.launch:
-            self._hooked = False
             steps = [Step("do", [{"launch": {"clear_state": True}} if j.clear_state else "launch"], j.line)] + steps
         self._total = len(steps) + len(j.after)
         passed = False
@@ -260,11 +259,7 @@ class Runner:
             self._do(to_commands({"see": arg}))
         elif step.kind == "not_see":
             self._do(to_commands({"not_see": arg}))
-            try:
-                fg = self.driver.foreground_app()
-            except DriverError:
-                fg = None
-            if fg is not None and not self.pack.owns(fg):
+            if fg := self._other_app():
                 raise StepFailed(f"not_see {arg}: {self.pack.app} is not on screen ({fg} is), so it proves nothing")
         elif step.kind == "do":
             self._do(to_commands(arg))
@@ -295,6 +290,8 @@ class Runner:
         res = self.driver.do(commands)
         if not res.ok:
             raise StepFailed(res.message or "command failed")
+        if any(c == "launchApp" or isinstance(c, dict) and "launchApp" in c for c in commands):
+            self._hooked = False  # the app has started since the last hook
 
     def current(self) -> str | None:
         return self.pack.map.identify(self.driver.look()).name
@@ -310,6 +307,19 @@ class Runner:
                 self.sleep(0.5)
         return name
 
+    def _other_app(self) -> str | None:
+        """The package on screen when it is not the pack's; None also when the driver cannot tell."""
+        try:
+            fg = self.driver.foreground_app()
+        except DriverError:
+            return None
+        return fg if fg is not None and not self.pack.owns(fg) else None
+
+    def _arrive(self, here: str, goal: str) -> None:
+        self._walk(here, goal, safe=True)
+        if other := self._other_app():  # its screen only looks like the app's
+            raise StepFailed(f"{other} is on screen, not {self.pack.app}")
+
     def _start(self) -> str | None:
         """start: auto. Walk to the journey's first screen from where the app is. When that cannot work, restart
         the app once (its data stays) and walk from there; still lost, the first step fails and names the screen."""
@@ -319,19 +329,22 @@ class Runner:
             try:
                 fg = self.driver.foreground_app()
                 here = self.current() if fg and self.pack.owns(fg) else None
-                if here and self.pack.map.path(here, goal) is not None:
-                    self._walk(here, goal)
+                if here and self.pack.map.path(here, goal, safe=True) is not None:
+                    self._arrive(here, goal)
                     self._out.start = "current"
                     return goal
             except (StepFailed, DriverError, ActionError):  # a way that broke: the restart is the second try
                 pass
-        self._out.start, self._hooked = "restart", False
+        self._out.start = "restart"
         self._do(to_commands(["launch"]))
         if not goal:
             return None
         here = self._settled_on(goal)
-        if here and self.pack.map.path(here, goal) is not None:
-            self._walk(here, goal)
+        if here and self.pack.map.path(here, goal, safe=True) is not None:
+            try:
+                self._arrive(here, goal)
+            except (StepFailed, ActionError) as e:
+                raise StepFailed(f"on {here} after a restart, on the way to {goal}: {e}") from None
             return goal
         return here
 
@@ -339,8 +352,8 @@ class Runner:
         got = self._settled_on(want)
         if got == want:
             return got
-        if self.heal and got and self.pack.map.path(got, want) is not None:
-            self._walk(got, want)
+        if self.heal and got and self.pack.map.path(got, want, safe=True) is not None:
+            self._walk(got, want, safe=True)
             j, step = self._journey, self._step_now
             self._propose(f"{j.name}: on {got} where {want} was expected; reached it by the map",
                           {"kind": "expect-to-goto", "file": str(j.file), "line": step.line, "screen": want})
@@ -356,21 +369,24 @@ class Runner:
         self._walk(here, want)
         return want
 
-    def _walk(self, here: str, want: str) -> None:
+    def _walk(self, here: str, want: str, safe: bool = False) -> None:
         """Follow map edges to `want`. An edge that lands on another known screen with a way on is
-        a detour: carry on from there. Its proposal is saved only once `want` is reached."""
+        a detour: carry on from there. Its proposal is saved only once `want` is reached. `safe`: a walk the
+        journey did not ask for: it never starts, stops or clears the app, and never taps in another one."""
         pending, broken = [], {}
         while here != want:
-            for edge in self.pack.map.path(here, want) or []:
+            for edge in self.pack.map.path(here, want, safe) or []:
                 if (edge.src, edge.dst) in broken:
                     raise StepFailed(f"edge {edge.src} -> {edge.dst} landed on "
                                      f"{broken[edge.src, edge.dst]} (again, after a detour)")
+                if safe and (other := self._other_app()):
+                    raise StepFailed(f"{other} is on screen, not {self.pack.app}")
                 self._do(to_commands(self._sub(edge.do)))  # ${NAME} in edges gets its value too
                 got = self._settled_on(edge.dst)
                 if got == edge.dst:
                     here = got
                     continue
-                if self.heal and got and self.pack.map.path(got, want) is not None:
+                if self.heal and got and self.pack.map.path(got, want, safe) is not None:
                     broken[edge.src, edge.dst] = got
                     pending.append((f"edge {edge.src} -> {edge.dst} now lands on {got}",
                                     {"kind": "edge-to", "src": edge.src, "old": edge.dst, "new": got}))

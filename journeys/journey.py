@@ -54,6 +54,7 @@ def load_journeys(path: Path) -> tuple[list[Journey], list[str]]:
             errors.append(f"{path}: a journey is a map with a name")
             continue
         start = item.get("start")
+        auto = start in (None, "auto")  # an old map, even an empty one, always launches as it did
         start = {} if start is None else STARTS.get(start, start) if isinstance(start, str) else start
         if not isinstance(start, dict) or set(start) - {"launch", "clear_state", yamlio.LINE} or not all(
                 isinstance(start.get(k, True), bool) for k in ("launch", "clear_state")):
@@ -108,6 +109,6 @@ def load_journeys(path: Path) -> tuple[list[Journey], list[str]]:
                 str(item["name"]), path, steps, [str(t) for t in tags],
                 bool(start.get("launch", launch)), bool(start.get("clear_state", False)),
                 item.get(yamlio.LINE, 1), after, [str(n) for n in (lost if isinstance(lost, list) else [lost])],
-                launch and "launch" not in start and not start.get("clear_state"),
+                launch and auto,
             ))
     return out, errors

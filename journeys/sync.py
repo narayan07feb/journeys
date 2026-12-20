@@ -48,7 +48,7 @@ def _sha(text: str) -> str:
 
 def journey_hash(j: Journey) -> str:
     """What a journey does (not where it sits or its comments): a hand edit in Journeys changes it."""
-    return _sha(json.dumps([j.launch, j.clear_state, [(s.kind, s.arg) for s in j.steps]], sort_keys=True,
+    return _sha(json.dumps([j.launch, j.clear_state, [(s.kind, s.arg) for s in j.steps], *(["auto"] if j.auto else [])], sort_keys=True,
                            default=str))
 
 

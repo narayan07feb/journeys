@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import yamlio
-from .actions import QUOTE, ActionError, join_pairs, to_commands
+from .actions import QUOTE, ActionError, command_names, join_pairs, to_commands
 from .drivers.base import Element, Screen, id_matches
 
 _RULE_KEYS = {"text", "id", "kind"}
@@ -157,8 +157,9 @@ class AppMap:
         names = sorted(n for s, n in scored if s == best)
         return Identity(names[0], []) if len(names) == 1 else Identity(None, names)
 
-    def path(self, src: str, dst: str) -> list[Edge] | None:
-        """Shortest list of edges from src to dst; [] when src is dst; None when there is no way."""
+    def path(self, src: str, dst: str, safe: bool = False) -> list[Edge] | None:
+        """Shortest list of edges from src to dst; [] when src is dst; None when there is no way. `safe`: no edge
+        that starts, stops or clears the app (for a walk the journey did not ask for)."""
         if src == dst:
             return []
         prev: dict[str, Edge] = {}
@@ -166,7 +167,7 @@ class AppMap:
         while todo:
             cur = todo.popleft()
             for e in self.edges:
-                if e.src == cur and e.dst not in seen:
+                if e.src == cur and e.dst not in seen and not (safe and {"launchApp", "stopApp"} & command_names(e.do)):
                     seen.add(e.dst)
                     prev[e.dst] = e
                     if e.dst == dst:

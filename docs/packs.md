@@ -187,17 +187,19 @@ steps:
 - `start: auto` (the default) looks first. When the app is in front on a screen of the map, and the map has a path to the
   journey's first step (an `expect` or `goto`), it walks there. Otherwise, or when that walk breaks, it restarts the app
   once, with its data kept, and walks from there. Still lost, the journey fails and names the screen. The first `expect`
-  is then a place to go to: to check which screen a launch opens, use `restart`.
+  is then a place to go to: to check which screen a launch opens, use `restart` and run with `--no-heal`.
 - It also restarts when the first step is neither `expect` nor `goto`, and after any hook in the same run (the app may
   read at its start what the hook changed). It cannot see a change made before the run: use `restart` when that matters,
   or when the journey needs a fresh screen (scroll position, half-filled fields).
 - `start: restart` always restarts the app and keeps its data. `start: clean` clears its data too.
 - `start: {launch: false}` leaves the app as it is. The older maps still work: `{launch: true}` is `restart`,
   `{clear_state: true}` is `clean`.
+- The walk to the first screen never uses an edge that starts, stops or clears the app, and never taps in another app
+  (a package that is not `app` or in `app_packages`).
 
 Each result says how it started: `current`, `restart`, `clean`, or `none` (Journeys did not start the app). A run never
-installs or uninstalls the app. `journeys install` skips an `adb ... install ... X.apk` step when the device already has that very
-file (same SHA-256); it runs every other step, and installs when it cannot tell (split APKs, a Gradle install task).
+installs or uninstalls the app. `journeys install` skips a plain `adb -s {serial} install [-r -t -d -g] X.apk` step when the device already has
+that very file (same SHA-256). It runs every other step, and installs when it cannot tell (split APKs, `--user`, a Gradle task).
 
 ### A team's Maestro flow as it is
 

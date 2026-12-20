@@ -116,7 +116,7 @@ steps:                         # required; each step is ONE of:
 - A file holds one journey (a map) or a list of journeys. A draft file holds one.
 - `start: auto` walks the map from the app's current screen to the first step's `expect` or `goto`. When it cannot, it
   restarts the app once (data kept). `restart` always restarts; `clean` also clears the app's data;
-  `{launch: false}` leaves the app as it is. To check which screen a launch opens, use `restart`.
+  `{launch: false}` leaves the app as it is. To check which screen a launch opens, use `restart` with `--no-heal`.
 - A journey with only `flow` steps does not launch the app first (`start: restart` or `start: clean` does).
 - A crash or ANR of the app during the steps fails the journey. If the phone's log cannot tell, it ends
   `unverified`, which is not a pass.
