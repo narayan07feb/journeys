@@ -15,6 +15,7 @@ from pathlib import Path
 
 from ..actions import ActionError, dump, escape, keep_scripts
 from ..regex_parity import JAVA, check
+from ..results import mask
 from .adb import AdbDriver
 from .base import CommandResult, DriverError, Element, Screen, id_tail, kind_of
 
@@ -144,7 +145,7 @@ class MaestroDriver(AdbDriver):
 
     @staticmethod
     def _result(p: subprocess.CompletedProcess) -> CommandResult:
-        out = (p.stdout + p.stderr).strip()
+        out = mask((p.stdout + p.stderr).strip())  # before the cut, which could leave half a secret
         return CommandResult(p.returncode == 0, out[-500:] if p.returncode else "")
 
     def stop(self) -> None:

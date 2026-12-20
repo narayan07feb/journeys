@@ -7,6 +7,7 @@ import yaml
 
 from .journey import Journey
 from .pack import Pack, PackError
+from .sync import import_left_out
 
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 
@@ -49,9 +50,10 @@ def promote_journey(pack: Pack, name: str, accept_lossy: bool = False) -> str:
         raise PackError(f"draft {name} has errors; fix them first:\n" + "\n".join(errs))
     if sum(j.file == d.file for j in pack.drafts.values()) > 1:
         raise PackError(f"{d.file} holds more than one draft: give {name} its own file first")
-    if d.left_out and not accept_lossy:
-        raise PackError(f"draft {name} is not the whole flow: its import left out {len(d.left_out)} thing(s):\n"
-                        + "\n".join(f"  {n}" for n in d.left_out)
+    lost = d.left_out or import_left_out(pack, d)
+    if lost and not accept_lossy:
+        raise PackError(f"draft {name} is not the whole flow: its import left out {len(lost)} thing(s):\n"
+                        + "\n".join(f"  {n}" for n in lost)
                         + f"\nadd them to its steps and delete left_out: from {d.file}, run the flow unchanged with a "
                         "flow: step, or pass --accept-lossy")
     twin = next((j.name for j in pack.journeys.values() if same_steps(j, d)), None)

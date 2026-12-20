@@ -24,6 +24,13 @@ class StepFailed(Exception):
     pass
 
 
+def check_driver(kind: str, journeys: list[Journey]) -> None:
+    """Before anything starts: --driver may not be the driver validate checked."""
+    for j in journeys:
+        if kind != "maestro" and any(s.kind == "flow" for s in j.steps):
+            raise DriverError(f"journey {j.name} has a flow step: it needs the maestro driver, not {kind}")
+
+
 @dataclass
 class StepOutcome:
     index: int
@@ -104,20 +111,21 @@ class Runner:
         if j.launch:
             steps = [Step("do", [{"launch": {"clear_state": True}} if j.clear_state else "launch"], j.line)] + steps
         self._total = len(steps) + len(j.after)
-        verdict = "failed"
+        passed = False
+        self._since = DriverError("the journey's start was not read")
         try:
-            self._since = self.driver.errors_mark()
-        except DriverError as e:
-            self._since = e  # the journey still runs; it ends unverified
-        try:
-            verdict = self._steps(j, out, steps)
+            try:
+                self._since = self.driver.errors_mark()
+            except DriverError as e:
+                self._since = e  # the journey still runs; it ends unverified
+            passed = self._steps(j, out, steps)
         finally:  # cleanup runs whatever happened, so a server flag never stays set
-            self._after(j, out, verdict)
+            self._after(j, out, passed)
         self._publish(out)
         return out
 
-    def _steps(self, j: Journey, out: JourneyOutcome, steps: list[Step]) -> str:
-        """passed, failed or unverified; the journey stays "running" until its after: hooks are done."""
+    def _steps(self, j: Journey, out: JourneyOutcome, steps: list[Step]) -> bool:
+        """True when every step passed; the journey stays "running" until its after: hooks are done."""
         for i, step in enumerate(steps):
             t0 = time.monotonic()
             self._step_now = step
@@ -144,30 +152,24 @@ class Runner:
                         self._explore_failure(out.failure, step)
                     except DriverError as ex:  # the failure stands; explore just could not finish
                         self.store.update_failure(out.failure, explore_error=str(ex))
-                return "failed"
+                return False
             self._publish(out)
-        self.sleep(self.driver.log_delay_s)
-        log, unsure = self._app_errors()
-        if log:
-            out.status, out.message = "failed", CRASHED
-            out.failure = self._record_failure(j, len(steps) - 1, steps[-1], CRASHED, log)
-            return "failed"
-        if unsure:
-            out.message = f"unverified: every step passed, but a crash cannot be ruled out: {unsure}"
-            return "unverified"
-        return "passed"
+        return True
 
     def _app_errors(self) -> tuple[str, str]:
         """(the log of the app's crashes and ANRs since the journey's start, why it cannot be told)."""
         try:
             if isinstance(self._since, DriverError):
                 raise self._since
+            if self.driver.log_delay_s:  # a crash a moment ago may not be in the log yet
+                self.sleep(self.driver.log_delay_s)
             return self.driver.app_errors(self._since, {self.pack.app, *self.pack.app_packages}), ""
         except DriverError as e:
-            return "", self._mask(str(e))
+            return "", self._mask(str(e)) or "the driver gave no reason"
 
-    def _after(self, j: Journey, out: JourneyOutcome, verdict: str) -> None:
-        """Run every after: hook, even when one fails; a failed one fails a journey that passed."""
+    def _after(self, j: Journey, out: JourneyOutcome, passed: bool) -> None:
+        """Run every after: hook, even when one fails, then look for a crash since the journey's start. A failed
+        hook or a crash fails a journey that passed."""
         errors = []
         for ref in j.after:
             t0 = time.monotonic()
@@ -180,20 +182,27 @@ class Runner:
                 errors.append(msg)
                 out.steps.append(StepOutcome(len(out.steps), text, "failed", _ms(t0), msg))
             self._publish(out)  # a slow cleanup shows on the live page too
-        if not errors:
-            if verdict != "failed":
-                out.status = verdict
+        note = "after: " + "; ".join(errors) if errors else ""
+        if not passed:  # the first failure stays the journey's failure; the cleanup error is added to it
+            if note:
+                out.message = f"{out.message} ({note})" if out.message else note
             return
-        note = "after: " + "; ".join(errors)
-        if verdict != "failed":
-            out.status, out.message = "failed", f"{note} ({out.message})" if out.message else note
-            out.failure = self.store.add_failure({
+        log, unsure = self._app_errors()
+        if not note and not log:
+            out.status = "unverified" if unsure else "passed"
+            if unsure:
+                out.message = f"unverified: every step passed, but a crash cannot be ruled out: {unsure}"
+            return
+        msg = "; ".join(x for x in (CRASHED if log else "", note, f"crash check unverified: {unsure}" if unsure else "") if x)
+        if log:
+            fid = self._record_failure(j, len(out.steps) - len(j.after) - 1, self._step_now, msg, log)
+        else:
+            fid = self.store.add_failure({
                 "run": self.run.id, "journey": j.name, "step": len(out.steps) - 1, "step_text": "after",
-                "file": str(j.file), "line": j.line, "message": note, "screen": None, "listing": "",
+                "file": str(j.file), "line": j.line, "message": msg, "screen": None, "listing": "",
                 "screenshot": None,
             })
-        else:  # the first failure stays the journey's failure; the cleanup error is added to it
-            out.message = f"{out.message} ({note})" if out.message else note
+        out.status, out.message, out.failure = "failed", msg, fid
 
     def _set_hooks(self, phase: str, refs: list, stop_at_failure: bool = False) -> bool:
         """A set's before: or after: hooks, recorded in the run. False when one failed."""

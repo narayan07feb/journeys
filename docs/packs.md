@@ -194,15 +194,15 @@ steps:
 `flow` runs the file with `maestro test` where it is, so its runFlow files, scripts and launch arguments work. It
 needs `driver: maestro`. `env` values reach Maestro with `-e` (they show in this computer's process list while
 the flow runs). `timeout_s` is 600 when not given. A journey with only flow steps does not launch the app first
-(`start: {launch: true}` does). Journeys does not heal inside a flow, and cannot export or sync such a journey.
+(`start: {launch: true}` or `{clear_state: true}` does). Journeys does not heal inside a flow, and cannot export or sync such a journey.
 
 ### Crashes and ANRs
 
 After every journey's steps, passed or failed, Journeys reads the phone's events log (read-only) for a crash or
 ANR of the app (`app` and `app_packages`) since the journey started. One makes the journey `failed`, with the log
 in its failure, even when every step passed. When the log cannot be read, or no longer goes back to the start,
-a journey whose steps passed is `unverified`: not a pass, and the run exits 1. Crashes while `after:` hooks run
-are not counted.
+a journey whose steps passed is `unverified`: not a pass, and the run exits 1. For a journey whose steps passed,
+the check comes after its `after:` hooks, so a crash during those counts too.
 
 ## Sets
 

@@ -127,6 +127,12 @@ def _state(pack: Pack) -> dict:
             and isinstance(v.get("declined", False), bool)}
 
 
+def import_left_out(pack: Pack, d: Journey) -> list[str]:
+    """What sync recorded for a draft still as it was imported (one from before drafts had left_out:)."""
+    return next((rec.get("left_out", []) for rec in _state(pack).values()
+                 if rec["journey"] == d.name and rec["journey_hash"] == journey_hash(d)), [])
+
+
 def _state_broken(pack: Pack) -> bool:
     """sync-state.json is there but cannot be read: never save over it (its links would be lost)."""
     f = pack.root / STATE

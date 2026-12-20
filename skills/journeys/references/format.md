@@ -114,7 +114,7 @@ steps:                         # required; each step is ONE of:
 ```
 
 - A file holds one journey (a map) or a list of journeys. A draft file holds one.
-- A journey with only `flow` steps does not launch the app first (`start: {launch: true}` does).
+- A journey with only `flow` steps does not launch the app first (`start: {launch: true}` or `{clear_state: true}` does).
 - A crash or ANR of the app during the steps fails the journey. If the phone's log cannot tell, it ends
   `unverified`, which is not a pass.
 - `left_out:` in an imported draft lists what the import could not take. `promote-journey` refuses the draft until

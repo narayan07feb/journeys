@@ -19,6 +19,9 @@ class Step:
     line: int = 0
 
     def describe(self) -> str:
+        if self.kind == "flow" and isinstance(self.arg, dict):  # results never hold the env values
+            env = self.arg.get("env")
+            return f"flow: {self.arg.get('path')}" + (f" (env {', '.join(env)})" if env else "")
         return f"{self.kind}: {self.arg}"
 
 

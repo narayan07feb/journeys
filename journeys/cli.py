@@ -17,7 +17,7 @@ from .drivers.base import Driver, DriverError
 from .heal import PromoteError
 from .pack import Pack, PackError
 from .results import RUN_ID, Store, default_state_dir, mask, set_secrets
-from .runner import Runner
+from .runner import Runner, check_driver
 
 
 def make_driver(kind: str, pack: Pack, args, store: Store) -> Driver:
@@ -177,9 +177,10 @@ def ask_driver(why: str) -> str:
         print(f"{answer!r} is not one of {', '.join(DRIVERS)}", file=sys.stderr)
 
 
-def _open(args, pack: Pack) -> tuple[Store, Driver]:
+def _open(args, pack: Pack, journeys=()) -> tuple[Store, Driver]:
     args.driver = kind = args.driver or os.environ.get("JOURNEYS_DRIVER") or pack.driver or ask_driver(
         f"pack {pack.name} has no driver: in pack.yaml (add it there to stop this question)")
+    check_driver(kind, journeys)
     if kind != "fake" and not args.serial:
         raise DriverError("pass --serial <adb serial>: Journeys never picks a device by itself")
     store = _store(args, pack)
@@ -243,7 +244,7 @@ def cmd_run(args) -> int:
         for e in errors:
             print(f"FAIL {e}", file=sys.stderr)
         return 2
-    store, driver = _open(args, pack)
+    store, driver = _open(args, pack, journeys)
     driver.start(pack.app, args.serial)  # a refused start leaves no empty run behind
     run = None
     try:

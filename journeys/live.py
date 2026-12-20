@@ -28,7 +28,7 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 <h2 id="runs">Runs</h2><div id="live" class="muted">no run in progress</div>
 <div class="trend" id="trend" title="last runs, oldest first"></div>
 <div class="wrap"><table><thead><tr><th>Run</th><th>Target</th><th>By</th><th>Status</th><th class="n">Passed</th>
-<th class="n">Failed</th><th class="n">Seconds</th></tr></thead><tbody id="runrows"></tbody></table></div>
+<th class="n">Failed</th><th class="n">Unverified</th><th class="n">Seconds</th></tr></thead><tbody id="runrows"></tbody></table></div>
 <h2 id="queue">Work queue</h2>
 <h3>Open failures <span id="fcount" class="muted"></span></h3><div class="wrap"><table><tbody id="failures"></tbody></table></div>
 <h3>Open proposals</h3><div class="wrap"><table><tbody id="proposals"></tbody></table></div>
@@ -60,10 +60,10 @@ async function tick(){
     const t=await (await fetch("tracker.json")).json();
     if(t.error){set("live",`<span class="failed">tracker: ${esc(t.error)}</span>`);return}
     set("fcount",t.queue.failures_open>t.queue.failures.length?`(newest ${t.queue.failures.length} of ${t.queue.failures_open})`:"");
-    set("trend",t.runs.map(r=>{const n=r.passed+r.failed,h=n?Math.max(4,36*r.passed/n):4;
+    set("trend",t.runs.map(r=>{const n=r.passed+r.failed+r.unverified,h=n?Math.max(4,36*r.passed/n):4;
       return `<span class="${esc(r.status)}" style="height:${h}px" title="${esc(r.id)}: ${r.passed}/${n}"></span>`}).join(""));
     set("runrows",t.runs.slice().reverse().map(r=>`<tr><td>${esc(r.id)}</td><td>${esc(r.target)}</td><td>${esc(r.actor)}</td>`+
-      `<td class="${esc(r.status)}">${esc(r.status)}</td><td class="n">${r.passed}</td><td class="n">${r.failed}</td>`+
+      `<td class="${esc(r.status)}">${esc(r.status)}</td><td class="n">${r.passed}</td><td class="n">${r.failed}</td><td class="n">${r.unverified}</td>`+
       `<td class="n">${num(r.seconds)}</td></tr>`).join(""));
     set("failures",t.queue.failures.slice().reverse().map(f=>`<tr><td>${esc(f.id)}</td><td>${esc(f.journey)}</td>`+
       `<td>${esc(f.message)}</td></tr>`).join("")||`<tr><td class="muted">none</td></tr>`);
