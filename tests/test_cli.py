@@ -41,6 +41,8 @@ def test_real_driver_needs_serial(pack_dir, tmp_path, capsys):
 
 def test_proposal_commands(pack_dir, tmp_path, capsys):
     import yaml
+    from conftest import restart_first
+    restart_first(pack_dir)
     app = yaml.safe_load((pack_dir / "fake" / "app.yaml").read_text())
     app["start"] = "ABOUT"
     app["screens"]["ABOUT"]["back"] = "HOME"

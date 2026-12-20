@@ -3,6 +3,7 @@ import re
 import pytest
 import yaml
 
+from conftest import restart_first
 from journeys.drivers.base import DriverError
 from journeys.drivers.fake import FakeDriver
 from journeys.heal import PromoteError, promote, reject
@@ -35,6 +36,7 @@ def _display_tap_to(app, target):
 
 def test_expect_detour_then_promote(h):
     pack_dir, app, store, run = h
+    restart_first(pack_dir)
     app["start"] = "ABOUT"  # the app now opens on About (back goes Home); the journey expects Home
     app["screens"]["ABOUT"]["back"] = "HOME"
     out = run("open-display")

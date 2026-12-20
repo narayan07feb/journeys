@@ -48,12 +48,12 @@ script). Never guess the tool and never name one in a public example.
 5. **Write the cleanup script too** (for example `reset_flag`). It must be safe to run when setup
    never ran or only half ran (turning off a flag that is already off is fine; deleting a user
    that does not exist is fine).
-6. **Wire them in.** A journey launches the app before its first step (`start: {launch: true}`
-   is the default), so a setup that the app reads at start must come before the launch: set
+6. **Wire them in.** A journey starts the app before its first step (`start: auto`, the
+   default, may go on in the running app), so a setup that the app reads at start must come before the launch: set
    `start: {launch: false}`, put the setup `hook:` first, then `do: [launch]` (or
    `do: [{launch: {clear_state: true}}]`), as in the example below. A setup the app reads later
    (a test user to log in with) can be any step before it is needed. When many journeys share the
-   state, use the set's `before:` instead (it runs before any journey launches the app, but only
+   state, use the set's `before:` instead (it runs before any journey, and the first one then restarts the app, but only
    when the set is the run target, not for one journey or a draft). Put the
    cleanup in the journey's `after:` (or the set's `after:`).
    Run `journeys --pack P validate` until it prints `OK`.

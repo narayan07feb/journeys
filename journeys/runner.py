@@ -49,6 +49,7 @@ class JourneyOutcome:
     failure: str | None = None
     message: str = ""
     changes: list[str] = field(default_factory=list)  # proposals made by detours
+    start: str = ""  # current, restart, clean, or none (Journeys did not start the app)
 
 
 class Runner:
@@ -68,6 +69,7 @@ class Runner:
         self._target: str | None = None  # the set a run targets (run_all)
         self._step_now: Step | None = None
         self._out: JourneyOutcome | None = None
+        self._hooked = False  # a hook ran since the last start: the app may have to read what it set
         self._since: object = None  # the driver's errors_mark() at the journey's start, or why there is none
 
     def run_all(self, journeys: list[Journey], target: str | None = None) -> list[JourneyOutcome]:
@@ -104,11 +106,15 @@ class Runner:
         return outs
 
     def journey(self, j: Journey) -> JourneyOutcome:
-        out = JourneyOutcome(j.name)
+        out = JourneyOutcome(j.name, start="" if j.auto else "none" if not j.launch else
+                             "clean" if j.clear_state else "restart")
         self._journey, self._out = j, out
         self.run.data["journeys"].append(asdict(out))
         steps = j.steps
-        if j.launch:
+        if j.auto:
+            steps = [Step("start", "auto", j.line)] + steps
+        elif j.launch:
+            self._hooked = False
             steps = [Step("do", [{"launch": {"clear_state": True}} if j.clear_state else "launch"], j.line)] + steps
         self._total = len(steps) + len(j.after)
         passed = False
@@ -244,6 +250,8 @@ class Runner:
     # steps
     def _step(self, step: Step) -> str | None:
         arg = self._sub(step.arg)
+        if step.kind == "start":
+            return self._start()
         if step.kind == "expect":
             return self._expect(arg)
         if step.kind == "goto":
@@ -301,6 +309,31 @@ class Runner:
             if attempt + 1 < self.settle_tries:
                 self.sleep(0.5)
         return name
+
+    def _start(self) -> str | None:
+        """start: auto. Walk to the journey's first screen from where the app is. When that cannot work, restart
+        the app once (its data stays) and walk from there; still lost, the first step fails and names the screen."""
+        first = self._journey.steps[0]
+        goal = self._sub(first.arg) if first.kind in ("expect", "goto") else None
+        if goal and not self._hooked:
+            try:
+                fg = self.driver.foreground_app()
+                here = self.current() if fg and self.pack.owns(fg) else None
+                if here and self.pack.map.path(here, goal) is not None:
+                    self._walk(here, goal)
+                    self._out.start = "current"
+                    return goal
+            except (StepFailed, DriverError, ActionError):  # a way that broke: the restart is the second try
+                pass
+        self._out.start, self._hooked = "restart", False
+        self._do(to_commands(["launch"]))
+        if not goal:
+            return None
+        here = self._settled_on(goal)
+        if here and self.pack.map.path(here, goal) is not None:
+            self._walk(here, goal)
+            return goal
+        return here
 
     def _expect(self, want: str) -> str:
         got = self._settled_on(want)
@@ -373,6 +406,7 @@ class Runner:
             raise StepFailed(f"{argv[0]}: {e}") from None
 
     def _hook(self, arg) -> None:
+        self._hooked = True
         name, args = (arg, {}) if isinstance(arg, str) else (arg.get("name"), arg.get("args") or {})
         p = self._script(self.pack.hooks[name], args)
         if p.returncode != 0:
@@ -426,6 +460,8 @@ class Runner:
         except ActionError:  # a tap the driver cannot send (a label outside its pattern subset): no options
             return
         failure = self.store.update_failure(fid, options=options)  # the store masks what it writes
+        if step.kind == "start":  # it was on its way to the first step's screen
+            step = self._journey.steps[0]
         target = step.arg if step.kind in ("expect", "goto") else None
         here = failure.get("screen")
         if here is None:

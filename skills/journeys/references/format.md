@@ -98,7 +98,7 @@ Selector (SEL), for actions and for `see`/`not_see` steps:
 ```yaml
 name: buy-one                  # required; lowercase words with dashes; unique in the pack
 tags: [smoke]                  # optional; sets can pick by tag
-start: {launch: true, clear_state: false}   # optional; this is the default
+start: auto                    # optional; auto (default), restart or clean
 after: [{name: reset_flag, args: {flag: x}}]  # optional; hooks run when the journey ends, passed or failed
 steps:                         # required; each step is ONE of:
   - expect: HOME               # this screen must show (retries while the app settles)
@@ -114,7 +114,10 @@ steps:                         # required; each step is ONE of:
 ```
 
 - A file holds one journey (a map) or a list of journeys. A draft file holds one.
-- A journey with only `flow` steps does not launch the app first (`start: {launch: true}` or `{clear_state: true}` does).
+- `start: auto` walks the map from the app's current screen to the first step's `expect` or `goto`. When it cannot, it
+  restarts the app once (data kept). `restart` always restarts; `clean` also clears the app's data;
+  `{launch: false}` leaves the app as it is. To check which screen a launch opens, use `restart`.
+- A journey with only `flow` steps does not launch the app first (`start: restart` or `start: clean` does).
 - A crash or ANR of the app during the steps fails the journey. If the phone's log cannot tell, it ends
   `unverified`, which is not a pass.
 - `left_out:` in an imported draft lists what the import could not take. `promote-journey` refuses the draft until

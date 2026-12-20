@@ -267,6 +267,8 @@ def cmd_run(args) -> int:
             line += f"  {o.failure}: {o.message}"
         elif o.message:
             line += f"  {o.message}"
+        if o.start:
+            line += f"  [start: {o.start}]"
         print(line)
     for h in run.data.get("hooks", []):
         print(f"{h['status']:7} set {h['phase']}: hook {h['hook']}" + (f"  {h['message']}" if h["message"] else ""))
@@ -402,6 +404,12 @@ def cmd_steps(args) -> int:
     env = {**os.environ, "JOURNEYS_SERIAL": serial or "", "JOURNEYS_APP": pack.app}
     for argv in steps:
         argv = [str(a).replace("{serial}", serial or "") for a in argv]
+        apks = [a for a in argv if a.endswith(".apk")]
+        if args.cmd == "install" and Path(argv[0]).name == "adb" and "install" in argv and len(apks) == 1:
+            from .drivers.adb import same_build
+            if same_build(argv[:argv.index("install")], pack.app, pack.root / apks[0], pack.root):
+                print(f"skipped: {apks[0]} is already on {serial}", flush=True)
+                continue
         print("$ " + " ".join(argv), flush=True)
         try:
             code = subprocess.run(argv, cwd=pack.root, env=env).returncode
