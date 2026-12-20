@@ -17,7 +17,7 @@ from .drivers.base import Driver, DriverError
 from .heal import PromoteError
 from .pack import Pack, PackError
 from .results import RUN_ID, Store, default_state_dir, mask, set_secrets
-from .runner import Runner
+from .runner import Runner, check_driver
 
 
 def make_driver(kind: str, pack: Pack, args, store: Store) -> Driver:
@@ -177,9 +177,10 @@ def ask_driver(why: str) -> str:
         print(f"{answer!r} is not one of {', '.join(DRIVERS)}", file=sys.stderr)
 
 
-def _open(args, pack: Pack) -> tuple[Store, Driver]:
+def _open(args, pack: Pack, journeys=()) -> tuple[Store, Driver]:
     args.driver = kind = args.driver or os.environ.get("JOURNEYS_DRIVER") or pack.driver or ask_driver(
         f"pack {pack.name} has no driver: in pack.yaml (add it there to stop this question)")
+    check_driver(kind, journeys)
     if kind != "fake" and not args.serial:
         raise DriverError("pass --serial <adb serial>: Journeys never picks a device by itself")
     store = _store(args, pack)
@@ -243,7 +244,7 @@ def cmd_run(args) -> int:
         for e in errors:
             print(f"FAIL {e}", file=sys.stderr)
         return 2
-    store, driver = _open(args, pack)
+    store, driver = _open(args, pack, journeys)
     driver.start(pack.app, args.serial)  # a refused start leaves no empty run behind
     run = None
     try:
@@ -264,6 +265,8 @@ def cmd_run(args) -> int:
             line += f"  (changes: {', '.join(o.changes)})"
         if o.failure:
             line += f"  {o.failure}: {o.message}"
+        elif o.message:
+            line += f"  {o.message}"
         print(line)
     for h in run.data.get("hooks", []):
         print(f"{h['status']:7} set {h['phase']}: hook {h['hook']}" + (f"  {h['message']}" if h["message"] else ""))
@@ -506,7 +509,7 @@ def cmd_new(args) -> int:
 def cmd_promote_journey(args) -> int:
     from .authoring import promote_journey
     pack = _load(args)
-    print(f"promoted: {promote_journey(pack, args.name)}")
+    print(f"promoted: {promote_journey(pack, args.name, args.accept_lossy)}")
     _log(args, pack, "journey.promote", journey=args.name)
     return 0
 
@@ -631,6 +634,7 @@ def parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_new)
     s = sub.add_parser("promote-journey", help="move a valid draft into journeys/")
     s.add_argument("name")
+    s.add_argument("--accept-lossy", action="store_true", help="also a draft whose import left commands out")
     s.set_defaults(fn=cmd_promote_journey)
     s = sub.add_parser("export", help="write a journey as another tool's test (maestro flow, appium WebdriverIO spec)")
     s.add_argument("format", choices=["maestro", "appium"])

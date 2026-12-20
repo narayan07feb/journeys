@@ -31,6 +31,7 @@ class FakeDriver(Driver):
         self.stack: list[str] = []
         self.alive = False
         self.crashed = False
+        self.crashes = 0  # since the start, never reset by a launch
         self.log: list = []
         self.settings: dict[str, str] = {}
         self.emulator = True
@@ -83,6 +84,12 @@ class FakeDriver(Driver):
     def crash_log(self) -> str:
         return "FATAL EXCEPTION: main (fake)" if self.crashed else ""
 
+    def errors_mark(self) -> int:
+        return self.crashes
+
+    def app_errors(self, since: int, packages: set[str]) -> str:
+        return "FATAL EXCEPTION: main (fake)" if self.crashes > since else ""
+
     def is_emulator(self) -> bool:
         return self.emulator
 
@@ -121,7 +128,7 @@ class FakeDriver(Driver):
                 target = self.app["screens"][self.stack[-1]].get("back")
                 self.stack.pop()
                 if target == CRASH:  # back itself kills the app
-                    self.alive, self.stack, self.crashed = False, [], True
+                    self.alive, self.stack, self.crashed, self.crashes = False, [], True, self.crashes + 1
                 elif target:
                     self.stack.append(target)
         elif name == "tapOn":
@@ -132,7 +139,7 @@ class FakeDriver(Driver):
             if el.get("dka_crash") and self.settings.get("always_finish_activities") == "1":
                 to = CRASH  # this tap only breaks when activities are not kept
             if to == CRASH:
-                self.alive, self.stack, self.crashed = False, [], True
+                self.alive, self.stack, self.crashed, self.crashes = False, [], True, self.crashes + 1
             elif to:
                 if el.get("replace"):  # the tap closes this screen (an interstitial's finish())
                     self.stack.pop()

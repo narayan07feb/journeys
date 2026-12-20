@@ -15,6 +15,7 @@ from pathlib import Path
 
 from ..actions import ActionError, dump, escape, keep_scripts
 from ..regex_parity import JAVA, check
+from ..results import mask
 from .adb import AdbDriver
 from .base import CommandResult, DriverError, Element, Screen, id_tail, kind_of
 
@@ -105,11 +106,14 @@ class MaestroDriver(AdbDriver):
             raise DriverError("maestro not found on PATH")
         self.timeout, self.serial, self.app = timeout_s, None, ""
 
-    def _run(self, *args: str) -> subprocess.CompletedProcess:
+    def _run(self, *args: str, timeout: int | None = None) -> subprocess.CompletedProcess:
         dev = ["--device", self.serial] if self.serial else []
         try:
-            return subprocess.run([self.bin, *dev, *args], capture_output=True, text=True, timeout=self.timeout)
-        except (OSError, subprocess.TimeoutExpired) as e:
+            return subprocess.run([self.bin, *dev, *args], capture_output=True, text=True,
+                                  timeout=timeout or self.timeout)
+        except subprocess.TimeoutExpired as e:  # its own text holds the whole command, -e values too
+            raise DriverError(f"maestro {args[0]}: no result in {e.timeout:g} s") from None
+        except OSError as e:
             raise DriverError(f"maestro {args[0]}: {e}") from None
 
     def start(self, app_id: str, serial: str | None = None) -> None:
@@ -130,10 +134,21 @@ class MaestroDriver(AdbDriver):
         with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
             f.write(flow)
         try:
-            p = self._run("test", f.name)
+            return self._result(self._run("test", f.name))
         finally:
             Path(f.name).unlink(missing_ok=True)
+
+    def run_flow(self, path: Path, env: dict[str, str], timeout_s: int) -> CommandResult:
+        """The file runs where it is: its runFlow and runScript paths start at its own folder."""
+        given = [x for k, v in env.items() for x in ("-e", f"{k}={v}")]
+        return self._result(self._run("test", *given, str(path), timeout=timeout_s), env.values())
+
+    @staticmethod
+    def _result(p: subprocess.CompletedProcess, hide=()) -> CommandResult:
         out = (p.stdout + p.stderr).strip()
+        for v in sorted((v for v in hide if len(v) >= 3), key=len, reverse=True):
+            out = out.replace(v, "•••")
+        out = mask(out)  # before the cut, which could leave half a secret
         return CommandResult(p.returncode == 0, out[-500:] if p.returncode else "")
 
     def stop(self) -> None:

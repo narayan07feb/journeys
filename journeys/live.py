@@ -15,7 +15,7 @@ PAGE = """<!doctype html><html><head><meta charset="utf-8">
 @media (prefers-color-scheme:dark){:root{--bg:#111;--fg:#eee;--muted:#999;--ok:#3fb950;--bad:#f85149;--line:#333;--bar:#30363d}}
 body{background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,sans-serif;margin:0 auto;max-width:1000px;padding:16px}
 h1{font-size:20px;margin:0 0 8px}h2{font-size:16px;margin:28px 0 6px}h3{font-size:14px;margin:14px 0 4px}
-.muted{color:var(--muted)}.passed{color:var(--ok)}.failed{color:var(--bad)}
+.muted{color:var(--muted)}.passed{color:var(--ok)}.failed,.unverified{color:var(--bad)}
 nav a{color:inherit;margin-right:14px;font-size:14px}
 .wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}
 th{text-align:left;color:var(--muted);font-weight:500;padding:4px 8px 4px 0}
@@ -28,7 +28,7 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 <h2 id="runs">Runs</h2><div id="live" class="muted">no run in progress</div>
 <div class="trend" id="trend" title="last runs, oldest first"></div>
 <div class="wrap"><table><thead><tr><th>Run</th><th>Target</th><th>By</th><th>Status</th><th class="n">Passed</th>
-<th class="n">Failed</th><th class="n">Seconds</th></tr></thead><tbody id="runrows"></tbody></table></div>
+<th class="n">Failed</th><th class="n">Unverified</th><th class="n">Seconds</th></tr></thead><tbody id="runrows"></tbody></table></div>
 <h2 id="queue">Work queue</h2>
 <h3>Open failures <span id="fcount" class="muted"></span></h3><div class="wrap"><table><tbody id="failures"></tbody></table></div>
 <h3>Open proposals</h3><div class="wrap"><table><tbody id="proposals"></tbody></table></div>
@@ -60,10 +60,10 @@ async function tick(){
     const t=await (await fetch("tracker.json")).json();
     if(t.error){set("live",`<span class="failed">tracker: ${esc(t.error)}</span>`);return}
     set("fcount",t.queue.failures_open>t.queue.failures.length?`(newest ${t.queue.failures.length} of ${t.queue.failures_open})`:"");
-    set("trend",t.runs.map(r=>{const n=r.passed+r.failed,h=n?Math.max(4,36*r.passed/n):4;
+    set("trend",t.runs.map(r=>{const n=r.passed+r.failed+r.unverified,h=n?Math.max(4,36*r.passed/n):4;
       return `<span class="${esc(r.status)}" style="height:${h}px" title="${esc(r.id)}: ${r.passed}/${n}"></span>`}).join(""));
     set("runrows",t.runs.slice().reverse().map(r=>`<tr><td>${esc(r.id)}</td><td>${esc(r.target)}</td><td>${esc(r.actor)}</td>`+
-      `<td class="${esc(r.status)}">${esc(r.status)}</td><td class="n">${r.passed}</td><td class="n">${r.failed}</td>`+
+      `<td class="${esc(r.status)}">${esc(r.status)}</td><td class="n">${r.passed}</td><td class="n">${r.failed}</td><td class="n">${r.unverified}</td>`+
       `<td class="n">${num(r.seconds)}</td></tr>`).join(""));
     set("failures",t.queue.failures.slice().reverse().map(f=>`<tr><td>${esc(f.id)}</td><td>${esc(f.journey)}</td>`+
       `<td>${esc(f.message)}</td></tr>`).join("")||`<tr><td class="muted">none</td></tr>`);

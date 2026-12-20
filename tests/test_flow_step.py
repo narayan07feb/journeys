@@ -1,0 +1,472 @@
+"""flow: steps, the crash check after each journey, and lossy drafts."""
+import json
+import subprocess
+
+import pytest
+import yaml
+
+from journeys.cli import main
+from journeys.drivers.base import DriverError
+from journeys.drivers.fake import FakeDriver
+from journeys.drivers.maestro import MaestroDriver
+from journeys.pack import Pack
+from journeys.results import Store
+from journeys.runner import Runner
+from phone_sim import Phone, hooked
+
+APP = "com.android.settings"
+
+
+def cli(pack_dir, *args):
+    return main(["--pack", str(pack_dir), "--state", str(pack_dir / "s"), *args])
+
+
+@pytest.fixture
+def flows(pack_dir):
+    """The example pack on the maestro driver, with a team flow next to it and a journey that runs it."""
+    f = pack_dir / "pack.yaml"
+    f.write_text("".join(ln for ln in f.read_text().splitlines(True) if not ln.startswith("driver:")) + "driver: maestro\n")
+    (pack_dir / "team").mkdir()
+    (pack_dir / "team" / "buy.yaml").write_text(f"appId: {APP}\n---\n- runFlow: login.yaml\n")
+    return pack_dir
+
+
+def journey(pack_dir, *steps, **more) -> Pack:
+    (pack_dir / "journeys" / "buy.yaml").write_text(yaml.safe_dump({"name": "buy", **more, "steps": list(steps)}))
+    return Pack.load(pack_dir)
+
+
+def run(pack, driver, tmp_path, name="buy", **kw):
+    store = Store(tmp_path / "state")
+    r = store.new_run(pack=pack.name)
+    (out,) = Runner(pack, driver, store, r, sleep=lambda s: None, variables=kw.pop("variables", {}), **kw).run_all(pack.select(name))
+    return out, store, store.run(r.id)
+
+
+def maestro(tmp_path, monkeypatch, script):
+    """The real driver with a stand-in for the maestro program, and a pretend phone for adb."""
+    b = tmp_path / "maestro"
+    b.write_text(f"#!/bin/sh\n{script}\n")
+    b.chmod(0o755)
+    phone = Phone(yaml.safe_load(f"{{app: {APP}, start: A, screens: {{A: {{elements: [{{text: Hi}}]}}}}}}"))
+    d = MaestroDriver(str(b))
+    d._adb = phone.adb
+    d.start(APP, "S1")
+    return d, phone
+
+
+def test_a_flow_runs_the_teams_file_in_place_with_env_and_no_launch(flows, tmp_path, monkeypatch):
+    pack = journey(flows, {"flow": {"path": "team/buy.yaml", "env": {"USER": "${DEMO_SEARCH}", "Q": "a=b c"}}})
+    assert pack.errors == [] and pack.journeys["buy"].launch is False
+    d, _ = maestro(tmp_path, monkeypatch, f'for a in "$@"; do echo "$a"; done >> {tmp_path}/args')
+    out, _, _ = run(pack, d, tmp_path, variables={"DEMO_SEARCH": "joe"})
+    assert out.status == "passed", out.message
+    assert (tmp_path / "args").read_text().splitlines() == [  # one call: no launch flow before it
+        "--device", "S1", "test", "-e", "Q=a=b c", "-e", "USER=joe", str(pack.root / "team" / "buy.yaml")]
+
+
+def test_a_failed_flow_fails_the_journey_and_nothing_is_tapped_after_it(flows, tmp_path, monkeypatch):
+    f = flows / "pack.yaml"
+    f.write_text(f.read_text().replace("allowed: false", "allowed: true"))
+    pack = journey(flows, {"flow": "team/buy.yaml"})
+    d, _ = maestro(tmp_path, monkeypatch, 'case "$*" in *hierarchy*) echo "{}";; *) echo "Pay is not visible"; exit 1;; esac')
+    monkeypatch.setattr("journeys.runner.explore", lambda *a: pytest.fail("explored after a flow"))
+    out, store, _ = run(pack, d, tmp_path)
+    assert out.status == "failed" and "Pay is not visible" in out.message
+    assert "log" not in store.failure(out.failure)
+
+
+def test_a_flow_that_takes_too_long_fails_without_its_env_in_the_message(flows, tmp_path, monkeypatch):
+    pack = journey(flows, {"flow": {"path": "team/buy.yaml", "timeout_s": 1, "env": {"PIN": "77"}}})
+    d, _ = maestro(tmp_path, monkeypatch, 'case "$*" in *hierarchy*) echo "{}";; *) exec sleep 30;; esac')
+    out, _, _ = run(pack, d, tmp_path)
+    assert out.status == "failed" and "no result in 1 s" in out.message and "PIN" not in out.message
+
+
+@pytest.mark.parametrize("arg, error", [
+    ("team/none.yaml", "is not a file"), ("team", "is not a file"), (5, "flow is a path"),
+    ({"timeout_s": 5}, "flow is a path"), ({"path": "team/buy.yaml", "retries": 1}, "flow is a path"),
+    ({"path": "team/buy.yaml", "timeout_s": 0}, "whole number of seconds"),
+    ({"path": "team/buy.yaml", "timeout_s": True}, "whole number of seconds"),
+    ({"path": "team/buy.yaml", "env": {"A=B": "x"}}, "flow env is"), ({"path": "team/buy.yaml", "env": {"A": 1}}, "flow env is"),
+    ({"path": "team/buy.yaml", "env": None}, "flow env is"),
+    ({"path": "team/buy.yaml", "env": {"A": "${NOPE}"}}, "${NOPE} is not declared"),
+    ("team/other.yaml", "is for com.other"), ("team/bad.yaml", "cannot be read"),
+])
+def test_validate_checks_a_flow_step(flows, arg, error):
+    (flows / "team" / "other.yaml").write_text("appId: com.other\n---\n- back\n")
+    (flows / "team" / "bad.yaml").write_text("appId: [\n---\n- back\n")
+    (e,) = journey(flows, {"flow": arg}).errors
+    assert error in e and "buy.yaml:" in e
+
+
+def test_a_flow_needs_the_maestro_driver(flows, tmp_path):
+    f = flows / "pack.yaml"
+    f.write_text(f.read_text().replace("driver: maestro", "driver: speedrun"))
+    assert any("needs driver: maestro, not speedrun" in e for e in journey(flows, {"flow": "team/buy.yaml"}).errors)
+    f.write_text(f.read_text().replace("driver: speedrun", "driver: maestro"))
+    fake = FakeDriver(yaml.safe_load((flows / "fake" / "app.yaml").read_text()))  # --driver fake: no validate error
+    out, _, _ = run(Pack.load(flows), fake, tmp_path)
+    assert out.status == "failed" and "needs the maestro driver" in out.message
+
+
+def test_launch_default_only_changes_for_a_journey_with_only_flows(flows):
+    f = {"flow": "team/buy.yaml"}
+    assert journey(flows, f, {"see": "Hi"}).journeys["buy"].launch
+    assert journey(flows, f, start={"launch": True}).journeys["buy"].launch
+    assert journey(flows, f, start={"clear_state": True}).journeys["buy"].launch
+
+
+@pytest.mark.parametrize("tool", ["maestro", "appium"])
+def test_a_flow_journey_is_not_exported_as_an_empty_test(flows, tool, capsys):
+    journey(flows, {"flow": "team/buy.yaml"})
+    assert cli(flows, "export", tool, "buy") == 2
+    assert "already runs the team's own Maestro file" in capsys.readouterr().err
+
+
+# the crash check
+
+def crash_in_flow(d, phone, line=None):
+    real = d._run
+
+    def go(*a, **k):
+        phone.app.crashes += line is None and a[0] == "test"  # not on the screen read after it
+        if line:
+            phone.events.append(line)
+        return real(*a, **k)
+    d._run = go
+
+
+def test_a_crash_the_flow_did_not_see_fails_the_journey_with_the_log(flows, tmp_path, monkeypatch):
+    pack = journey(flows, {"flow": "team/buy.yaml"})
+    d, phone = maestro(tmp_path, monkeypatch, "exit 0")
+    crash_in_flow(d, phone)
+    out, store, saved = run(pack, d, tmp_path)
+    assert (out.status, saved["status"]) == ("failed", "failed") and "crashed" in out.message
+    assert f"am_crash: [123,0,{APP}" in store.failure(out.failure)["log"]
+    del d._run  # the crash in the log is now before the next journey's start
+    out, _, _ = run(pack, d, tmp_path)
+    assert out.status == "passed", out.message
+
+
+@pytest.mark.parametrize("event, status", [
+    (f"am_anr  : [0,55,{APP},123,Input dispatching timed out]", "failed"),
+    (f"am_crash: [55,0,{APP}:remote,0,Native crash,Segmentation fault,unknown,0]", "failed"),
+    (f"am_crash: [55,0,{APP}.other,0,java.lang.Error,about {APP},A.java,1]", "passed"),
+    (f"am_proc_start: [0,55,10001,{APP},,]", "passed"),
+    (f"[30039] : [55,0,{APP},0,java.lang.Error,x,A.java,1]", "failed"),  # logcat had no names for the tags
+    (f"[30008] : [0,55,{APP},0,Input dispatching timed out]", "failed"),
+    ("am_crash: [55,0", "unverified"),  # cut: whose crash it is cannot be told
+    ("am_crash: !", "unverified"),  # logcat could not decode it
+])
+def test_which_events_count_as_the_apps(flows, tmp_path, monkeypatch, event, status):
+    import time
+    pack = journey(flows, {"flow": "team/buy.yaml"})
+    d, phone = maestro(tmp_path, monkeypatch, "exit 0")
+    crash_in_flow(d, phone, f"{time.time() + 5:.3f}  1000  1200 I {event}")
+    assert run(pack, d, tmp_path)[0].status == status
+
+
+def _adb(rc=0, out=b""):
+    return lambda *a, **k: subprocess.CompletedProcess(a, rc, out, b"gone")
+
+
+@pytest.mark.parametrize("what, rc, text", [
+    ("logcat", 1, b""), ("logcat", 0, b""), ("logcat", 0, b"not a log\n"),
+    ("logcat", 0, b"9999999999.000  1  1 I am_proc_start: [0]\n"),  # wrapped: the oldest line is after the start
+    ("shell", 1, b""), ("shell", 0, b"date: bad format\n"),
+])
+def test_a_read_that_fails_is_unverified_never_passed(flows, tmp_path, monkeypatch, what, rc, text):
+    pack = journey(flows, {"flow": "team/buy.yaml"})
+    d, phone = maestro(tmp_path, monkeypatch, "exit 0")
+    d._adb = lambda *a, **k: _adb(rc, text)() if a[0] == what else phone.adb(*a, **k)
+    out, store, saved = run(pack, d, tmp_path)
+    assert (out.status, saved["status"]) == ("unverified", "unverified")
+    assert "cannot be ruled out" in out.message and store.history() == {}
+
+
+def test_a_driver_that_cannot_tell_is_unverified_and_the_run_exits_1(pack_dir, monkeypatch, capsys):
+    def no(self, *a):
+        raise DriverError("no log here")
+    monkeypatch.setattr(FakeDriver, "app_errors", no)
+    assert cli(pack_dir, "run", "open-display", "--driver", "fake") == 1
+    out = capsys.readouterr().out
+    assert "unverified open-display  unverified: every step passed" in out and "0/1 passed" in out
+
+
+def test_droid_lite_shows_unverified_as_failed(pack_dir, monkeypatch, capsys, tmp_path):
+    from journeys import droidlite
+    monkeypatch.setattr(FakeDriver, "app_errors", lambda self, *a: (_ for _ in ()).throw(DriverError("no log")))
+    monkeypatch.setattr(droidlite, "on_kill", lambda: None)
+    monkeypatch.setenv("JOURNEYS_DRIVER", "fake")
+    monkeypatch.setenv("JOURNEYS_STATE", str(tmp_path / "st"))
+    assert droidlite.cmd_run(Pack.load(pack_dir), "open-display") == 1
+    last = [json.loads(x) for x in capsys.readouterr().out.splitlines()][-1]
+    assert last["status"] == "failed" and last["message"].startswith("unverified:")
+
+
+def test_a_failed_step_keeps_its_message_and_gets_the_crash_log(pack_dir, tmp_path):
+    app = yaml.safe_load((pack_dir / "fake" / "app.yaml").read_text())
+    for e in app["screens"]["HOME"]["elements"]:
+        if e["text"].startswith("Display"):
+            e["to"] = "CRASH"
+    out, store, _ = run(Pack.load(pack_dir), FakeDriver(app), tmp_path, name="open-display")
+    assert out.status == "failed" and "SETTINGS-DISPLAY" in out.message and "crashed" in out.message
+    assert "FATAL EXCEPTION" in store.failure(out.failure)["log"]
+
+
+def test_the_log_reads_never_clear_or_resize_a_buffer(tmp_path):
+    phone, calls = Phone({"app": APP, "start": "A", "screens": {"A": {"elements": []}}}), []
+    d = hooked("maestro", phone, tmp_path)
+    d._adb = lambda *a, **k: calls.append(a) or phone.adb(*a, **k)
+    mark = d.errors_mark()
+    phone.app.crashes += 1
+    assert d.app_errors(mark, {APP})
+    assert not [c for c in calls if c[0] == "logcat" and {"-c", "-G", "--clear"} & set(c)] and len(calls) == 3
+
+
+# lossy drafts
+
+def test_promote_refuses_a_lossy_import_unless_accepted(pack_dir, tmp_path, capsys):
+    f = tmp_path / "pay.yaml"
+    f.write_text(f"appId: {APP}\n---\n- launchApp\n- runFlow: login.yaml\n- tapOn: Pay\n")
+    assert cli(pack_dir, "import", "maestro", str(f)) == 0
+    d = pack_dir / "drafts" / "pay.yaml"
+    assert len(yaml.safe_load(d.read_text())["left_out"]) == 1 and cli(pack_dir, "validate") == 0
+    capsys.readouterr()
+    assert cli(pack_dir, "promote-journey", "pay") == 2
+    err = capsys.readouterr().err
+    assert "pay.yaml command 2" in err and "--accept-lossy" in err and d.exists()
+    assert cli(pack_dir, "promote-journey", "pay", "--accept-lossy") == 0
+    assert (pack_dir / "journeys" / "pay.yaml").exists()
+
+
+def test_a_whole_import_is_promoted_as_before(pack_dir, tmp_path):
+    f = tmp_path / "pay.yaml"
+    f.write_text(f"appId: {APP}\n---\n- launchApp\n- tapOn: Pay\n")
+    assert cli(pack_dir, "import", "maestro", str(f)) == 0
+    assert "left_out" not in (pack_dir / "drafts" / "pay.yaml").read_text()
+    assert cli(pack_dir, "promote-journey", "pay") == 0
+
+
+def test_a_sync_import_marks_the_draft_and_a_clean_reimport_clears_it(pack_dir):
+    from journeys.sync import sync
+    f = pack_dir / "pack.yaml"
+    f.write_text(f.read_text() + "sync: {source: framework, dir: flows}\n")
+    (pack_dir / "flows").mkdir()
+    flow = pack_dir / "flows" / "pay.yaml"
+    flow.write_text(f"appId: {APP}\n---\n- runFlow: login.yaml\n- tapOn: Pay\n")
+    sync(Pack.load(pack_dir))
+    assert cli(pack_dir, "promote-journey", "pay") == 2
+    flow.write_text(f"appId: {APP}\n---\n- tapOn: Pay\n")
+    sync(Pack.load(pack_dir))
+    assert Pack.load(pack_dir).drafts["pay"].left_out == [] and cli(pack_dir, "promote-journey", "pay") == 0
+
+
+# from the review
+
+def display_app(pack_dir, crash=False):
+    app = yaml.safe_load((pack_dir / "fake" / "app.yaml").read_text())
+    for e in app["screens"]["HOME"]["elements"]:
+        if crash and e["text"].startswith("Display"):
+            e["to"] = "CRASH"
+    return FakeDriver(app)
+
+
+def test_a_crash_during_an_after_hook_fails_the_journey(pack_dir, tmp_path, monkeypatch):
+    f = pack_dir / "journeys" / "display.yaml"
+    pack = Pack.load(pack_dir)
+    pack.journeys["open-display"].after = ["any"]
+    d = display_app(pack_dir)
+    monkeypatch.setattr(Runner, "_hook", lambda self, ref: setattr(d, "crashes", d.crashes + 1))
+    out, store, saved = run(pack, d, tmp_path, name="open-display")
+    assert (out.status, saved["status"]) == ("failed", "failed") and "crashed" in out.message
+    assert "FATAL" in store.failure(out.failure)["log"] and f.exists()
+
+
+def test_a_crash_in_the_same_millisecond_as_the_start_counts(tmp_path):
+    d = hooked("maestro", Phone({"app": APP, "start": "A", "screens": {"A": {"elements": []}}}), tmp_path)
+    d._adb = _adb(0, b"1700000000.123456789\n")
+    mark = d.errors_mark()
+    d._adb = _adb(0, f"1700000000.123  1  1 I am_crash: [55,0,{APP},0,E,x,A.java,1]\n".encode())
+    assert d.app_errors(mark, {APP})
+
+
+def test_the_crash_log_holds_only_the_apps_own_traces(tmp_path):
+    d = hooked("maestro", Phone({"app": APP, "start": "A", "screens": {"A": {"elements": []}}}), tmp_path)
+    logs = {"events": f"1700000001.000  1  1 I am_crash: [55,0,{APP},0,E,x,A.java,1]\n",
+            "crash": "1700000001.000  55  55 E AndroidRuntime: FATAL mine\n"
+                     "1700000001.000  66  66 E AndroidRuntime: FATAL theirs\n"
+                     f"1700000001.000  77  77 F DEBUG   : pid: 56, name: x  >>> {APP} <<<\n"
+                     "1700000001.000  77  77 F DEBUG   : native frame\n"}
+    d._adb = lambda *a, **k: _adb(0, logs[a[3]].encode())()
+    log = d.app_errors(1700000000.0, {APP})
+    assert "mine" in log and "native frame" in log and "theirs" not in log
+    logs["events"] = f"1700000001.000  1  1 I am_anr  : [66,55,{APP},0,Input]\n"  # user 66, pid 55
+    log = d.app_errors(1700000000.0, {APP})
+    assert "mine" in log and "theirs" not in log
+
+
+def test_a_message_of_several_lines_is_one_record(tmp_path):
+    d = hooked("maestro", Phone({"app": APP, "start": "A", "screens": {"A": {"elements": []}}}), tmp_path)
+    old, at = "1600000000.000  1  1 I am_proc_start: [0]\n", "1700000001.000  1  7 I am_crash: "
+    d._adb = _adb(0, f"{old}{at}[55,0,com.other,0,E,one\n{at}two,A.java,1]\n".encode())
+    assert d.app_errors(1700000000.0, {APP}) == ""
+    d._adb = _adb(0, f"{old}{at}[55,0,com.other,0,E,one,A.java,1]\n{at.replace('  7 ', '  8 ')}!\n".encode())
+    with pytest.raises(DriverError, match="cannot be read"):
+        d.app_errors(1700000000.0, {APP})
+
+
+def test_a_log_tag_filter_in_the_environment_is_overridden(tmp_path):
+    phone, calls = Phone({"app": APP, "start": "A", "screens": {"A": {"elements": []}}}), []
+    d = hooked("maestro", phone, tmp_path)
+    d._adb = lambda *a, **k: calls.append(a) or phone.adb(*a, **k)
+    phone.app.crashes += 1
+    assert d.app_errors(0.0, {APP})
+    assert [c[-1] for c in calls] == ["*:V", "*:V"]
+
+
+def test_a_crash_in_a_failed_journeys_hook_is_added_to_its_failure(pack_dir, tmp_path, monkeypatch):
+    pack, d = Pack.load(pack_dir), display_app(pack_dir)
+    d.app["screens"]["DISPLAY"]["elements"] = []
+    pack.journeys["open-display"].after = ["any"]
+    monkeypatch.setattr(Runner, "_hook", lambda self, ref: setattr(d, "crashes", d.crashes + 1))
+    out, store, _ = run(pack, d, tmp_path, name="open-display")
+    assert out.status == "failed" and "during after:" in out.message
+    assert "FATAL" in store.failure(out.failure)["log"]
+
+
+def test_validate_never_prints_a_flows_values(flows):
+    (flows / "team" / "bad.yaml").write_text("appId: private-token [\n  : x: y\n")
+    for arg in ({"path": "team/buy.yaml", "env": {"T": "private-token", "N": 3}},
+                {"path": "team/buy.yaml", "x": 1, "env": {"T": "private-token"}}, "team/bad.yaml"):
+        errors = journey(flows, {"flow": arg}).errors
+        assert errors and "private-token" not in "".join(errors)
+
+
+@pytest.mark.parametrize("arg", ["flows/Pay.yaml", {"path": "flows/Pay.yaml", "timeout_s": 5}])
+def test_sync_keeps_a_file_a_flow_step_runs(pack_dir, arg):
+    from journeys.sync import sync
+    f = pack_dir / "pack.yaml"
+    f.write_text(f.read_text() + "sync: {dir: flows}\n")
+    (pack_dir / "flows").mkdir()
+    dev = pack_dir / "flows" / "Pay.yaml"
+    dev.write_text(f"appId: {APP}\n---\n- tapOn: Pay\n")
+    sync(Pack.load(pack_dir))
+    assert cli(pack_dir, "promote-journey", "pay") == 0
+    pack = journey(pack_dir, {"flow": arg})
+    _, left = sync(pack)
+    assert dev.read_text().endswith("- tapOn: Pay\n") and "referenced" in {x.kind for x in left}
+
+
+def test_a_failed_journey_waits_for_the_log_before_the_crash_check(pack_dir, tmp_path):
+    d, calls = display_app(pack_dir, crash=True), []
+    d.log_delay_s = 1.0
+    real = d.app_errors
+    d.app_errors = lambda *a: calls.append("read") or real(*a)
+    store = Store(tmp_path / "state")
+    pack = Pack.load(pack_dir)
+    Runner(pack, d, store, store.new_run(), variables={}, sleep=calls.append).run_all(pack.select("open-display"))
+    assert calls[-2:] == [1.0, "read"]
+
+
+def test_ctrl_c_while_the_clock_is_read_still_runs_the_cleanup(pack_dir, tmp_path, monkeypatch):
+    pack, d, ran = Pack.load(pack_dir), display_app(pack_dir), []
+    pack.journeys["open-display"].after = ["any"]
+    monkeypatch.setattr(Runner, "_hook", lambda self, ref: ran.append(ref))
+
+    def stop():
+        raise KeyboardInterrupt
+    d.errors_mark = stop
+    with pytest.raises(KeyboardInterrupt):
+        run(pack, d, tmp_path, name="open-display")
+    assert ran == ["any"]
+
+
+@pytest.mark.parametrize("method", ["errors_mark", "app_errors"])
+def test_a_driver_error_without_a_text_is_unverified(pack_dir, tmp_path, method):
+    def no(*a):
+        raise DriverError
+    d = display_app(pack_dir)
+    setattr(d, method, no)
+    assert run(Pack.load(pack_dir), d, tmp_path, name="open-display")[0].status == "unverified"
+
+
+def test_another_driver_is_refused_before_anything_runs(flows, tmp_path, monkeypatch, capsys):
+    from journeys import droidlite
+    journey(flows, {"flow": "team/buy.yaml"})
+    assert cli(flows, "run", "buy", "--driver", "fake") == 2
+    assert "needs the maestro driver, not fake" in capsys.readouterr().err and not (flows / "s" / "runs").exists()
+    for k, v in {"PACK": flows, "DRIVER": "fake", "STATE": tmp_path / "st"}.items():
+        monkeypatch.setenv(f"JOURNEYS_{k}", str(v))
+    assert droidlite.main(["run", "buy"]) == 1
+    assert "needs the maestro driver" in capsys.readouterr().out and not (tmp_path / "st" / "runs").exists()
+
+
+def test_flow_output_is_masked_before_it_is_cut_and_env_values_are_not_recorded(flows, tmp_path, monkeypatch):
+    token = "S3CRETTOKEN1234567890"
+    pack = journey(flows, {"flow": {"path": "team/buy.yaml", "env": {"T": "${DEMO_SEARCH}", "PIN": "839421"}}})
+    d, _ = maestro(tmp_path, monkeypatch, f'case "$*" in *hierarchy*) echo "{{}}";; *) echo "bad PIN 839421"; printf "%s%0470d" {token} 0; exit 1;; esac')
+    out, store, _ = run(pack, d, tmp_path, variables={"DEMO_SEARCH": token})
+    saved = "".join(p.read_text() for p in (tmp_path / "state").rglob("*.json"))
+    assert out.status == "failed" and token[-10:] not in saved and "839421" not in saved
+    assert "flow: team/buy.yaml (env " in saved
+
+
+def test_left_out_holds_no_values_and_a_second_launch_is_kept(pack_dir, tmp_path):
+    f = tmp_path / "pay.yaml"
+    f.write_text(f"appId: {APP}\n---\n- launchApp: {{clearState: true}}\n- launchApp\n"
+                 "- launchApp: {arguments: {token: private-token}}\n- tapOn: Pay\n")
+    assert cli(pack_dir, "import", "maestro", str(f)) == 0
+    text = (pack_dir / "drafts" / "pay.yaml").read_text()
+    d = yaml.safe_load(text)
+    assert "private-token" not in text and d["left_out"] == ["pay.yaml command 3: launchApp"]
+    assert d["start"] == {"launch": True, "clear_state": True} and d["steps"] == [{"do": ["launch", {"tap": "Pay"}]}]
+
+
+def test_a_flow_that_only_launches_is_not_lossy(tmp_path):
+    from journeys.formats.maestro import import_flow
+    f = tmp_path / "open.yaml"
+    f.write_text(f"appId: {APP}\n---\n- launchApp\n")
+    assert "left_out" not in import_flow(f, APP)[0]
+    f.write_text(f"appId: {APP}\n---\n- launchApp\n- runFlow: x.yaml\n")
+    assert len(import_flow(f, APP)[0]["left_out"]) == 2
+
+
+def test_a_lossy_sync_draft_from_before_the_mark_is_refused_too(pack_dir, capsys):
+    from journeys.sync import sync
+    f = pack_dir / "pack.yaml"
+    f.write_text(f.read_text() + "sync: {dir: flows}\n")
+    (pack_dir / "flows").mkdir()
+    (pack_dir / "flows" / "pay.yaml").write_text(f"appId: {APP}\n---\n- runFlow: login.yaml\n- tapOn: Pay\n")
+    sync(Pack.load(pack_dir))
+    d = pack_dir / "drafts" / "pay.yaml"
+    data = yaml.safe_load(d.read_text())
+    del data["left_out"]
+    data["steps"].append({"see": "Paid"})  # edited since: login is still not in it
+    d.write_text(yaml.safe_dump(data))
+    state = pack_dir / "sync-state.json"
+    old = json.loads(state.read_text())
+    del old["flows"]["pay.yaml"]["marked"]
+    old["flows"]["pay.yaml"]["left_out"] = ["pay.yaml command 1: launchApp {'token': 'private-token'}: no; left out"]
+    state.write_text(json.dumps(old))
+    assert cli(pack_dir, "promote-journey", "pay") == 2
+    err = capsys.readouterr().err
+    assert "pay.yaml command 1" in err and "private-token" not in err
+    assert cli(pack_dir, "promote-journey", "pay", "--accept-lossy") == 0
+
+
+def test_the_tracker_counts_unverified_and_droid_lite_watch_shows_failed(tmp_path, monkeypatch, capsys, pack_dir):
+    from journeys import droidlite
+    from journeys.tracker import summary
+    store = Store(tmp_path / "st")
+    r = store.new_run()
+    r.data["journeys"] = [{"name": "a", "status": "passed"}, {"name": "b", "status": "unverified"}]
+    r.save()
+    (row,) = summary(store)["runs"]
+    assert (row["passed"], row["failed"], row["unverified"]) == (1, 0, 1)
+    monkeypatch.setenv("JOURNEYS_PACK", str(pack_dir))
+    monkeypatch.setenv("JOURNEYS_STATE", str(tmp_path / "st"))
+    monkeypatch.setattr(droidlite, "watch", lambda s: iter([{"status": "unverified", "message": "why"}]))
+    assert droidlite.main(["watch"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "failed"

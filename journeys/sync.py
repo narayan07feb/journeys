@@ -127,6 +127,12 @@ def _state(pack: Pack) -> dict:
             and isinstance(v.get("declined", False), bool)}
 
 
+def import_left_out(pack: Pack, d: Journey) -> list[str]:
+    """What sync recorded for a draft from before drafts had left_out: (then only the record knows it)."""
+    return next((rec.get("left_out", []) for rec in _state(pack).values()
+                 if rec["journey"] == d.name and not rec.get("marked")), [])
+
+
 def _state_broken(pack: Pack) -> bool:
     """sync-state.json is there but cannot be read: never save over it (its links would be lost)."""
     f = pack.root / STATE
@@ -320,10 +326,22 @@ def _plan(pack: Pack, out: list[Drift], flows: dict, every: dict) -> list[Drift]
         else:
             taken.add(base)
             names[x.file] = Drift(x.kind, x.file, base, x.detail)
+    runs: dict[str, list[str]] = {}  # flow file -> the journeys whose flow: step runs it
+    for j in every.values():
+        for s in j.steps:
+            p = s.arg.get("path") if isinstance(s.arg, dict) else s.arg
+            if s.kind == "flow" and isinstance(p, str):
+                f = (pack.root / p).resolve()
+                if f.is_relative_to(flow_dir(pack)):
+                    runs.setdefault(f.relative_to(flow_dir(pack)).as_posix(), []).append(j.name)
     planned = []
     for x in out:
         if x.file in names and x.kind in ("unimported", "new-flow", "journey-missing"):
             x = names[x.file]
+        elif x.file in flows and x.file in runs and (x.kind in ("replace", "superseded", "orphan", "duplicate")
+                                                     or x.kind == "stale" and not generated(flows[x.file])):
+            x = Drift("referenced", x.file, x.journey, f"run by a flow step of {', '.join(runs[x.file])}: point it at "
+                      "another file, then sync")
         elif x.kind in ("replace", "superseded"):
             users = [o for o, t in flows.items() if o != x.file and "runFlow" in t and Path(x.file).name in t]
             if users:  # deleting it would break the flows that run it
@@ -388,8 +406,8 @@ def _import(pack: Pack, f: str, text: str, state: dict, notes: list[str], dest: 
         listed = isinstance(old, list) and len(old) == 1 and isinstance(old[0], dict)  # `- name: x` form
         old = old[0] if listed else old
         if isinstance(old, dict):
-            draft = {**{k: v for k, v in old.items() if k not in ("steps", "start")},
-                     "steps": draft["steps"], "start": draft["start"], "name": draft["name"]}
+            draft = {**{k: v for k, v in old.items() if k not in ("steps", "start", "left_out")},
+                     **{k: v for k, v in draft.items() if k != "tags"}}
         if listed:
             draft = [draft]
     notes += [f"{f}: {n}" for n in more]  # a dry run shows the same notes
@@ -404,8 +422,7 @@ def _import(pack: Pack, f: str, text: str, state: dict, notes: list[str], dest: 
     j = loaded.journeys.get(draft["name"]) or loaded.drafts.get(draft["name"])
     state[f] = {"journey": draft["name"], "hash": _sha(text), "journey_hash": journey_hash(j) if j else None,
                 "empty": any("no command could be imported" in n for n in more),
-                "left_out": [n for n in more if "left out" in n or "no command could be imported" in n
-                             or "the flow is for" in n]}  # another app's flow: replacing it changes its appId
+                "left_out": draft.get("left_out", []), "marked": True}  # marked: the draft's file has them too
     return draft["name"]
 
 

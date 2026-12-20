@@ -125,6 +125,8 @@ def journey_commands(pack: Pack, j: Journey, tool: str, notes: list[str]) -> lis
         elif s.kind == "input":
             cmds.append({"inputText": str(s.arg)})
             here = None
+        elif s.kind == "flow":
+            raise ActionError(f"{at}: a flow step already runs the team's own Maestro file: nothing to export")
         else:
             here = None
             notes.append(f"{at}: {s.kind} steps run only in Journeys (pack hooks and event checks); left out")

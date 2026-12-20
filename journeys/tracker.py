@@ -69,7 +69,8 @@ def runs(st: State, last: int = 30) -> list[dict]:
                     "actor": _s(r.get("actor")), "started": start or None,
                     "seconds": round(end - start) if start and end else None,
                     "passed": sum(j.get("status") == "passed" for j in js),
-                    "failed": sum(j.get("status") == "failed" for j in js), "error": r.get("error")})
+                    "failed": sum(j.get("status") == "failed" for j in js),
+                    "unverified": sum(j.get("status") == "unverified" for j in js), "error": r.get("error")})
     return out
 
 

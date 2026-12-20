@@ -16,8 +16,19 @@ from .pack import Pack, substitute
 from .results import Run, Store, mask, set_hook_key, set_secrets, write_json
 
 
+FLOW_TIMEOUT_S = 600
+CRASHED = "the app crashed or stopped responding (ANR) during the journey: see the failure's log"
+
+
 class StepFailed(Exception):
     pass
+
+
+def check_driver(kind: str, journeys: list[Journey]) -> None:
+    """Before anything starts: --driver may not be the driver validate checked."""
+    for j in journeys:
+        if kind != "maestro" and any(s.kind == "flow" for s in j.steps):
+            raise DriverError(f"journey {j.name} has a flow step: it needs the maestro driver, not {kind}")
 
 
 @dataclass
@@ -57,6 +68,7 @@ class Runner:
         self._target: str | None = None  # the set a run targets (run_all)
         self._step_now: Step | None = None
         self._out: JourneyOutcome | None = None
+        self._since: object = None  # the driver's errors_mark() at the journey's start, or why there is none
 
     def run_all(self, journeys: list[Journey], target: str | None = None) -> list[JourneyOutcome]:
         """`target`: the set being run; its before: hooks run once first, its after: hooks always last."""
@@ -84,9 +96,10 @@ class Runner:
             raise
         bad = [h for h in self.run.data.get("hooks", []) if h["status"] == "failed"]
         failed = bool(bad) or any(o.status == "failed" for o in outs)
+        unsure = any(o.status == "unverified" for o in outs)
         if bad:
             self.run.data["error"] = "; ".join(f"set {h['phase']}: {h['message']}" for h in bad)
-        self.run.data.update(status="failed" if failed else "passed", ended=time.time())
+        self.run.data.update(status="failed" if failed else "unverified" if unsure else "passed", ended=time.time())
         self.run.save()
         return outs
 
@@ -99,7 +112,9 @@ class Runner:
             steps = [Step("do", [{"launch": {"clear_state": True}} if j.clear_state else "launch"], j.line)] + steps
         self._total = len(steps) + len(j.after)
         passed = False
+        self._since = DriverError("the journey's start was not read")
         try:
+            self._mark()
             passed = self._steps(j, out, steps)
         finally:  # cleanup runs whatever happened, so a server flag never stays set
             self._after(j, out, passed)
@@ -121,22 +136,45 @@ class Runner:
                         msg += " (the app is not running: crash?)"
                 except DriverError as d:  # the device itself is gone: not a crash
                     msg += f" (the device does not answer: {self._mask(str(d))})"
+                log, unsure = self._app_errors()  # before explore taps anything
+                if log:
+                    msg += f" ({CRASHED})"
+                elif unsure:
+                    msg += f" (crash check unverified: {unsure})"
                 out.steps.append(StepOutcome(i, step.describe(), "failed", _ms(t0), msg))
                 out.status, out.message = "failed", msg
-                out.failure = self._record_failure(j, i, step, msg)
-                if self.heal:
+                out.failure = self._record_failure(j, i, step, msg, log)
+                if self.heal and step.kind != "flow":
                     try:
                         self._explore_failure(out.failure, step)
                     except DriverError as ex:  # the failure stands; explore just could not finish
                         self.store.update_failure(out.failure, explore_error=str(ex))
-                break
+                if j.after:  # a crash from here on is a hook's, not one of explore's taps
+                    self._mark()
+                return False
             self._publish(out)
-        else:
-            return True
-        return False
+        return True
+
+    def _mark(self) -> None:
+        try:
+            self._since = self.driver.errors_mark()
+        except DriverError as e:
+            self._since = e  # the journey still runs; the check says it cannot tell
+
+    def _app_errors(self) -> tuple[str, str]:
+        """(the log of the app's crashes and ANRs since the journey's start, why it cannot be told)."""
+        try:
+            if isinstance(self._since, DriverError):
+                raise self._since
+            if self.driver.log_delay_s:  # a crash a moment ago may not be in the log yet
+                self.sleep(self.driver.log_delay_s)
+            return self.driver.app_errors(self._since, {self.pack.app, *self.pack.app_packages}), ""
+        except DriverError as e:
+            return "", self._mask(str(e)) or "the driver gave no reason"
 
     def _after(self, j: Journey, out: JourneyOutcome, passed: bool) -> None:
-        """Run every after: hook, even when one fails; a failed one fails a journey that passed."""
+        """Run every after: hook, even when one fails, then look for a crash since the journey's start. A failed
+        hook or a crash fails a journey that passed."""
         errors = []
         for ref in j.after:
             t0 = time.monotonic()
@@ -149,20 +187,35 @@ class Runner:
                 errors.append(msg)
                 out.steps.append(StepOutcome(len(out.steps), text, "failed", _ms(t0), msg))
             self._publish(out)  # a slow cleanup shows on the live page too
-        if not errors:
-            if passed:
-                out.status = "passed"
+        note = "after: " + "; ".join(errors) if errors else ""
+        if not passed:  # the first failure stays the journey's failure; the cleanup error is added to it
+            if j.after and out.failure:
+                log, unsure = self._app_errors()
+                if log:
+                    note = "; ".join(x for x in (note, "the app crashed or stopped responding during after:") if x)
+                    had = (self.store.failure(out.failure) or {}).get("log")
+                    self.store.update_failure(out.failure, log=f"{had}\n{log}" if had else log)
+                elif unsure:
+                    note = "; ".join(x for x in (note, f"crash check after the hooks unverified: {unsure}") if x)
+            if note:
+                out.message = f"{out.message} ({note})" if out.message else note
             return
-        note = "after: " + "; ".join(errors)
-        if passed:
-            out.status, out.message = "failed", note
-            out.failure = self.store.add_failure({
+        log, unsure = self._app_errors()
+        if not note and not log:
+            out.status = "unverified" if unsure else "passed"
+            if unsure:
+                out.message = f"unverified: every step passed, but a crash cannot be ruled out: {unsure}"
+            return
+        msg = "; ".join(x for x in (CRASHED if log else "", note, f"crash check unverified: {unsure}" if unsure else "") if x)
+        if log:
+            fid = self._record_failure(j, len(out.steps) - len(j.after) - 1, self._step_now, msg, log)
+        else:
+            fid = self.store.add_failure({
                 "run": self.run.id, "journey": j.name, "step": len(out.steps) - 1, "step_text": "after",
-                "file": str(j.file), "line": j.line, "message": note, "screen": None, "listing": "",
+                "file": str(j.file), "line": j.line, "message": msg, "screen": None, "listing": "",
                 "screenshot": None,
             })
-        else:  # the first failure stays the journey's failure; the cleanup error is added to it
-            out.message = f"{out.message} ({note})" if out.message else note
+        out.status, out.message, out.failure = "failed", msg, fid
 
     def _set_hooks(self, phase: str, refs: list, stop_at_failure: bool = False) -> bool:
         """A set's before: or after: hooks, recorded in the run. False when one failed."""
@@ -213,6 +266,11 @@ class Runner:
             self._hook(arg)
         elif step.kind == "event":
             self._event(arg)
+        elif step.kind == "flow":
+            a = {"path": arg} if isinstance(arg, str) else arg
+            res = self.driver.run_flow(self.pack.root / a["path"], a.get("env", {}), a.get("timeout_s", FLOW_TIMEOUT_S))
+            if not res.ok:
+                raise StepFailed(res.message or "the flow failed")
         return None
 
     def _mask(self, text: str) -> str:
@@ -337,7 +395,7 @@ class Runner:
         except DriverError:
             return False
 
-    def _record_failure(self, j: Journey, index: int, step: Step, message: str) -> str:
+    def _record_failure(self, j: Journey, index: int, step: Step, message: str, log: str = "") -> str:
         try:
             screen = self.driver.look()
             listing, name = self._mask(screen.listing()), self.pack.map.identify(screen).name
@@ -351,6 +409,7 @@ class Runner:
             "run": self.run.id, "journey": j.name, "step": index, "step_text": step.describe(),
             "file": str(j.file), "line": step.line or j.line, "message": message,
             "screen": name, "listing": listing, "screenshot": str(shot) if shot else None,
+            **({"log": log} if log else {}),
         })
 
     def _explore_failure(self, fid: str, step: Step) -> None:

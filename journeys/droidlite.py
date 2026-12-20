@@ -20,7 +20,7 @@ from .drivers.base import DriverError
 from .live import panel, watch
 from .pack import Pack, PackError
 from .results import Store, default_state_dir, mask, set_secrets
-from .runner import JourneyOutcome, Runner
+from .runner import JourneyOutcome, Runner, check_driver
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -87,6 +87,7 @@ def cmd_run(pack: Pack, case_id: str) -> int:
     if kind != "fake" and not serial:
         emit(case=case_id, status="failed", message="set JOURNEYS_SERIAL (or JOURNEYS_DRIVER=fake)")
         return 1
+    check_driver(kind, journeys)
     store = state_store(pack)
     set_secrets(pack.variables().values())  # before any driver message can carry one
     driver = make_driver(kind, pack, _Args(), store)
@@ -103,7 +104,8 @@ def cmd_run(pack: Pack, case_id: str) -> int:
             f = store.failure(o.failure) or {}
             line = {"file": f.get("file"), "line": f.get("line")}
         msg = o.message or (f"changes: {', '.join(o.changes)}" if o.changes else "")
-        emit(case=o.name, label=o.name, status=o.status, message=msg,
+        status = "failed" if o.status == "unverified" else o.status  # Droid Lite has no such status; msg says why
+        emit(case=o.name, label=o.name, status=status, message=msg,
              file=line.get("file") or str(j.file), line=line.get("line") or j.line)
 
     run = None
@@ -167,7 +169,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_run(pack, argv[1])
         elif cmd == "watch":
             for live in watch(store):
-                print(json.dumps(panel(live)), flush=True)
+                line = panel(live)
+                emit(**{**line, "status": "failed" if line["status"] == "unverified" else line["status"]})
         elif cmd in ("failures", "proposals"):
             cmd_view(store, cmd)
         elif cmd == "doctor":

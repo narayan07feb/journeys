@@ -33,7 +33,7 @@ TOOLS = {
     "start_run": ("Start a run of a journey, a set, or `all` on one device; returns its run id at once. "
                   f"driver: {DRIVER_NAMES} or fake (default: the pack's; when the pack has none, ask the user). A real driver needs serial.",
                   _schema({"target": _S, "serial": _S, "driver": _S}, ["target"])),
-    "run_status": ("Status of a run: per journey passed/failed, failure ids and proposals.",
+    "run_status": ("Status of a run: per journey passed, failed or unverified (a crash could not be ruled out), failure ids and proposals.",
                    _schema({"run_id": _S}, ["run_id"])),
     "wait_run": ("Wait until a run ends (at most timeout_s, default 300), then return its status.",
                  _schema({"run_id": _S, "timeout_s": _I}, ["run_id"])),

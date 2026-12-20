@@ -109,6 +109,7 @@ def import_flow(path: Path, app: str | None = None) -> tuple[dict, list[str]]:
     for key in head:
         if key not in ("appId", "name"):
             early.append(f"{path.name}: header {key} has no neutral form; left out (check the draft)")
+    lost = list(early)  # kept in the draft's file: promote-journey refuses it until a person dealt with them
     notes, steps, actions = early, [], []
     start = {"launch": False}
 
@@ -136,7 +137,7 @@ def import_flow(path: Path, app: str | None = None) -> tuple[dict, list[str]]:
                 clear = opts.get("clearState", False)
                 if not isinstance(clear, bool):
                     raise ActionError(f"{name} clearState {clear!r} is not true or false")
-                if name == "launchApp" and not steps and not actions:
+                if name == "launchApp" and not steps and not actions and not start["launch"]:
                     start = {"launch": True, "clear_state": clear}
                 else:
                     actions.append("stop" if name == "stopApp" else {"launch": {"clear_state": True}} if clear else "launch")
@@ -179,8 +180,14 @@ def import_flow(path: Path, app: str | None = None) -> tuple[dict, list[str]]:
             if len(steps) > ns and next(iter(steps[-1])) in ("see", "not_see"):
                 steps.pop()
             notes.append(f"{path.name} command {i + 1}: {e}; left out")
+            lost.append(f"{path.name} command {i + 1}: {name or 'not a command'}")  # no values: one may be a secret
     flush()
     if not steps:
         steps.append({"do": ["wait_idle"]})
-        notes.append(f"{path.name}: no command could be imported; the draft holds a placeholder step")
-    return {"name": slug(path.stem), "tags": ["imported"], "start": start, "steps": steps}, notes
+        if lost or not start["launch"]:  # a flow that only launches the app is whole
+            notes.append(f"{path.name}: no command could be imported; the draft holds a placeholder step")
+            lost.append(notes[-1])
+    draft = {"name": slug(path.stem), "tags": ["imported"], "start": start, "steps": steps}
+    if lost:
+        draft["left_out"] = lost
+    return draft, notes

@@ -109,14 +109,21 @@ steps:                         # required; each step is ONE of:
   - input: "${SEARCH_TEXT}"    # type text (env vars allowed)
   - hook: {name: new_user, args: {country: test}}          # run a pack hook
   - event: {name: purchase}    # the pack's event checker must say it fired
+  - flow: ../app/.maestro/buy.yaml   # run a Maestro file unchanged (driver: maestro only)
+  - flow: {path: ../app/.maestro/buy.yaml, timeout_s: 900, env: {USER: "${SHOP_USER}"}}   # timeout_s: 600 if not given
 ```
 
 - A file holds one journey (a map) or a list of journeys. A draft file holds one.
+- A journey with only `flow` steps does not launch the app first (`start: {launch: true}` or `{clear_state: true}` does).
+- A crash or ANR of the app during the steps fails the journey. If the phone's log cannot tell, it ends
+  `unverified`, which is not a pass.
+- `left_out:` in an imported draft lists what the import could not take. `promote-journey` refuses the draft until
+  you add those parts and delete the key, or pass `--accept-lossy`.
 - `goto` checks the screen it reaches: no `expect` is needed after it.
 - `goto` finds its path from the screen the app is on when it runs. Put an `expect` (or another
   `goto`) before it so `validate` can check that a path exists.
 - `see` and `not_see` check the current screen, whatever it is; they wait a moment for the element.
-- After `do`, `input` or `hook` the screen is unknown again until the next `expect`/`goto`.
+- After `do`, `input`, `hook` or `flow` the screen is unknown again until the next `expect`/`goto`.
 - `${NAME}` works in any step text for names declared in `env:` or `accounts:`; an undeclared
   name is a validate error.
 - `after:` hooks (a name or `{name, args}`) all run, even when one fails, also after a stop. A
@@ -169,7 +176,7 @@ disabled. Selectors match `text` and `id` as on a device.
 | `journeys --pack P run NAME --draft --serial S` | Run one draft. `--driver D` overrides the pack. |
 | `journeys --pack P run TARGET --serial S` | A journey, a set or `all`. `--no-heal`: no detours, no explore taps. |
 | `journeys --pack P failures [F-n]`, `proposals [P-n]`, `promote P-n`, `reject P-n --why ...` | Results and fixes. |
-| `journeys --pack P promote-journey NAME` | Draft to `journeys/`. |
+| `journeys --pack P promote-journey NAME` | Draft to `journeys/` (`--accept-lossy`: also when its import left commands out). |
 | `journeys --pack P import maestro FLOWS...` | Maestro flows to drafts (what has no neutral word is listed). |
 | `journeys --pack P export maestro NAME [-o F]` | A journey as a Maestro flow. |
 | `journeys --pack NEW init --project APP [--app ID]` | A new pack; asks which driver the team uses (`--driver D` answers; the project's framework is a hint only). |
