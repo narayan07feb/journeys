@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import subprocess
 import time
 from collections import Counter
@@ -158,7 +159,7 @@ class Phone:
         if cmd == f"pm path {self.pkg}":
             return _done("".join(f"package:{p}\n" for p in self.apks))
         if cmd.startswith("sha256sum "):
-            return _done(f"{self.sha}  {cmd.split()[1]}\n")
+            return _done(f"{self.sha}  {shlex.split(cmd)[1]}\n")
         if cmd.startswith("getprop"):
             return _done(b"")
         if cmd == "wm size":

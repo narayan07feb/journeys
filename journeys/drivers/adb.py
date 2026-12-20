@@ -133,18 +133,22 @@ class AdbDriver(Driver):
     def build(self) -> dict:
         """Read-only. The sha is of the installed APK file; an app in split APKs has no single one."""
         def shell(*args: str) -> str:
-            p = self._adb("shell", *args)
+            try:
+                p = self._adb("shell", *args)
+            except DriverError:  # one read that fails leaves the others
+                return ""
             return p.stdout.decode(errors="replace") if p.returncode == 0 else ""
         app = shlex.quote(self.app)
         # the first block is the installed app; a "Hidden system packages" one after it is the factory version
         m = re.search(rf"^  Package \[{re.escape(self.app)}\].*\n((?:   .*\n?)*)", shell("dumpsys", "package", app), re.M)
         block = m.group(1) if m else ""
-        code = re.search(r"^ +versionCode=(\d+)", block, re.M)
-        name = re.search(r"^ +versionName=(.+)", block, re.M)
+        code = re.search(r"^ +versionCode=(\d{1,19})(?!\S)", block, re.M)
+        name = re.search(r"^ +versionName=(?!null\s*$)(.*\S)", block, re.M)
         paths = shell("pm", "path", app).strip().splitlines()
         sha = None
         if len(paths) == 1 and paths[0].startswith("package:/"):
-            sha = re.match(r"([0-9a-f]{64}) ", shell("sha256sum", shlex.quote(paths[0].removeprefix("package:"))))
+            path = paths[0].strip().removeprefix("package:")
+            sha = re.fullmatch(rf"([0-9a-f]{{64}})  {re.escape(path)}", shell("sha256sum", shlex.quote(path)).strip())
         return {"version_name": name.group(1).strip() if name else None,
                 "version_code": int(code.group(1)) if code else None, "sha256": sha.group(1) if sha else None}
 

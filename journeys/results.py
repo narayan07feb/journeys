@@ -69,7 +69,8 @@ def mask(obj, plain: bool = True):
         return obj
     if isinstance(obj, dict):
         return {k: v if plain and (k in _PLAIN and not isinstance(v, (dict, list)) or k == "start" and v in (
-                    "current", "restart", "clean", "none") or k == "sha256" and _SHA.fullmatch(str(v))) else mask(v, plain)
+                    "current", "restart", "clean", "none") or
+                    k == "sha256" and "version_code" in obj and _SHA.fullmatch(str(v)) and v not in _SECRETS) else mask(v, plain)
                 for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
         return [mask(v, plain) for v in obj]

@@ -75,12 +75,16 @@ def test_a_build_that_cannot_be_read_never_fails_the_journey(pack_dir, tmp_path,
 
 def test_a_secret_never_breaks_the_sha_and_never_hides_in_its_field():
     set_secrets(["abab"])
-    assert mask({"build": {"version_name": "abab", "sha256": SHA}}) == {"build": {"version_name": "•••", "sha256": SHA}}
-    assert mask({"sha256": "my abab"}) == {"sha256": "my •••"}
+    assert mask({"build": {**FAKE, "version_name": "abab", "sha256": SHA}}) == {
+        "build": {**FAKE, "version_name": "•••", "sha256": SHA}}
+    assert mask({"version_code": 1, "sha256": "my abab"})["sha256"] == "my •••"
+    set_secrets([SHA])
+    assert mask({"sha256": SHA}) == {"sha256": "•••"} == mask({"sha256": mask(SHA)})
+    assert mask({"version_code": 1, "sha256": SHA})["sha256"] == "•••"
 
 
 def _run(store, *journeys, **data):
-    run = store.new_run(pack="p", target=data.pop("target", "all"))
+    run = store.new_run(pack=data.pop("pack", "p"), target=data.pop("target", "all"))
     run.data.update({"status": "passed", "journeys": list(journeys), "ended": run.data["started"] + 2, **data})
     run.save()
     return run.data
@@ -92,7 +96,8 @@ def test_the_table_shows_the_last_finished_result(tmp_path):
     _run(store, {"name": "a", "status": "passed"}, {"name": "b", "status": "passed"}, started=1000)
     _run(store, {"name": "a", "status": "unverified", "build": new}, {"name": "gone", "status": "passed"}, started=2000)
     _run(store, {"name": "a", "status": "running"}, "odd", started=3000)
-    assert coverage(["c", "b", "a"], store) == [
+    _run(store, {"name": "a", "status": "failed"}, started=4000, pack="another pack")
+    assert coverage("p", ["c", "b", "a"], store) == [
         {"journey": "a", "result": "unverified", "build": "2.0 (7) abababababab", "time": 2000.0},
         {"journey": "b", "result": "passed", "build": "", "time": 1000.0},  # a run from before builds were kept
         {"journey": "c", "result": "never run", "build": "", "time": 0.0}]
@@ -124,5 +129,43 @@ def test_junit_is_never_green_for_a_run_that_did_not_pass(tmp_path):
         "set before: hook seed": [("failure", "exit 1", "exit 1")]}
     killed = _run(store, {"name": "a", "status": "passed"}, status="running")
     assert _junit(store, killed)[0] == {"tests": 2, "failures": 0, "errors": 1}
-    _run(store, target="tap-all")
-    assert last_run(store)["id"] == killed["id"]  # the newest one, also when it never finished
+    _run(store, target="tap-all", dka=False)
+    _run(store, pack="another pack")
+    assert last_run("p", store)["id"] == killed["id"]  # the newest one, also when it never finished
+    named = _run(store, target="tap-all", status="failed")  # a journey of that name
+    assert last_run("p", store)["id"] == named["id"]
+    hooks[0]["status"] = "running"
+    assert _junit(store, _run(store, status="failed", hooks=hooks))[0]["errors"] == 1
+
+
+def test_old_records_are_masked_and_odd_numbers_do_not_stop_a_report(tmp_path):
+    store = Store(tmp_path)
+    fid = store.add_failure({"log": "log hunter22"})
+    run = _run(store, {"name": "a", "status": "failed", "message": "typed hunter22", "failure": fid, "steps": [{"ms": 10**400}],
+                       "build": {"version_name": "0123456789hunter22"}}, status="failed", started=10**400, ended=1)
+    set_secrets(["hunter22"])
+    assert coverage("p", ["a"], store)[0] == {"journey": "a", "result": "failed", "build": "0123456789•••", "time": 0.0}
+    xml, _ = junit(run, store)
+    assert b"hunter22" not in xml and "typed •••\nlog •••" in xml.decode()
+
+
+def test_a_part_of_the_build_that_cannot_be_read_leaves_the_rest(tmp_path, monkeypatch):
+    phone = Phone(APP)
+    d = hooked("maestro", phone, tmp_path)
+    d.start("com.example.app", "emulator-5554")
+    phone.package = phone.package.replace("=34 ", "=" + "9" * 5000 + " ").replace("=1.2 beta", "=null")
+    assert d.build() == {"version_name": None, "version_code": None, "sha256": SHA}
+    phone.package = phone.package.replace("9" * 5000, "34unknown")
+    phone.sha = SHA + "  /other"  # not a line for the file asked about
+    assert d.build() == FAKE | {"version_name": None}
+    phone = Phone(APP)
+    d = hooked("maestro", phone, tmp_path)
+    d.start("com.example.app", "emulator-5554")
+    adb = d._adb
+
+    def slow(*args, **kw):
+        if args[1] == "sha256sum":
+            raise DriverError("timed out")
+        return adb(*args, **kw)
+    monkeypatch.setattr(d, "_adb", slow)
+    assert d.build() == {"version_name": "1.2 beta", "version_code": 34, "sha256": None}

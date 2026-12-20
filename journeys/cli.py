@@ -338,9 +338,9 @@ def cmd_results(args) -> int:
     pack = _load(args)
     store = _store(args, pack)
     if not args.junit:
-        print(coverage_table(coverage(pack.journeys, store)))
+        print(coverage_table(coverage(pack.name, pack.journeys, store)))
         return 0
-    run = last_run(store)
+    run = last_run(pack.name, store)
     if run is None:
         raise PackError(f"pack {pack.name} has no run yet: nothing to write to {args.junit}")
     xml, count = junit(run, store)
