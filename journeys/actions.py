@@ -220,3 +220,8 @@ def from_command(cmd):
 
 def from_commands(cmds: list) -> list:
     return [from_command(c) for c in cmds]
+
+
+def command_names(actions) -> set[str]:
+    """The names of the drivers' commands that pack actions become."""
+    return {c if isinstance(c, str) else next(iter(c)) for c in to_commands(actions)}

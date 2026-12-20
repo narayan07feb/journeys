@@ -1,7 +1,9 @@
 """What every real Android driver reads through adb, read-only: screenshot, process, focus, crashes."""
 from __future__ import annotations
 
+import hashlib
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -13,6 +15,24 @@ _STAMP = re.compile(r"\s*(\d+\.\d+)\s")  # logcat -v epoch
 # am_crash: [pid, user, process, flags, ...], am_anr: [user, pid, package, flags, ...]; logcat prints the tag's
 # number when it has no name for it.
 _EVENT = re.compile(r"\s(?:(am_crash|\[30039\])|am_anr|\[30008\])\s*:\s*(.*)")
+
+
+def same_build(adb: list[str], app: str, apk: Path, cwd: Path) -> bool:
+    """The app on the device is this very APK file (read-only). `adb`: the command up to its subcommand. False when
+    it cannot tell, also for an app in split APKs."""
+    def shell(cmd: str) -> str:
+        p = subprocess.run([*adb, "shell", cmd], cwd=cwd, capture_output=True, text=True, timeout=60)
+        return p.stdout.strip() if p.returncode == 0 else ""
+    try:
+        paths = shell(f"pm path {shlex.quote(app)}").splitlines()
+        if len(paths) != 1 or not paths[0].startswith("package:/"):
+            return False
+        path = paths[0].removeprefix("package:")
+        got = shell(f"sha256sum {shlex.quote(path)}")
+        with open(apk, "rb") as f:
+            return got == f"{hashlib.file_digest(f, 'sha256').hexdigest()}  {path}"
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
 
 
 class AdbDriver(Driver):

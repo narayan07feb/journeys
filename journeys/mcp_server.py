@@ -137,7 +137,7 @@ class Server:
         if status == "running" and not self._alive(store, run_id) and (store.root / "mcp-runs" / f"{run_id}.json").exists():
             status = "stopped (the run process ended without finishing)"
         out = {"run_id": run_id, "status": status, "journeys": [
-            {k: j.get(k) for k in ("name", "status", "failure", "message", "changes")} for j in run["journeys"]]}
+            {k: j.get(k) for k in ("name", "status", "start", "failure", "message", "changes")} for j in run["journeys"]]}
         return {**out, **{k: run[k] for k in ("error", "hooks") if run.get(k)}}  # a set's before:/after: too
 
     def wait_run(self, run_id: str, timeout_s: int = 300) -> dict:

@@ -150,6 +150,8 @@ def explore(driver: Driver, amap: AppMap, app, deny: list, limit: int = 12) -> l
         return []
     options = []
     for el in tap_targets(base, deny, limit):
+        if left_app(driver, app):  # never a tap in another app, the first one included
+            break
         sel = selector(el, base)
         if sel is None:  # no selector finds only this element: tapping could hit another one
             options.append({"tap": None, "leads_to": None, "note": f"skipped: no unique selector for {el.line()}"})
@@ -259,11 +261,19 @@ def _appended(path: Path, top_key: str, items) -> str:
     return final
 
 
-def _edge_line(pack: Pack, src: str, dst: str) -> int:
+def _edge_line(pack: Pack, src: str, dst: str, do: list | None = None) -> int:
+    """The line of the edge; `do`: its actions, which a proposal holds when two edges join the same screens."""
+    hits = []
     for raw in (yamlio.load(pack.root / "map" / "edges.yaml") or {}).get("edges") or []:
         if raw.get("from") == src and raw.get("to") == dst:
-            return raw[yamlio.LINE]
-    raise PromoteError(f"no edge {src} -> {dst} in edges.yaml any more")
+            acts = yamlio.strip_lines(raw.get("do"))
+            if do is None or (acts if isinstance(acts, list) else [acts]) == do:
+                hits.append(raw[yamlio.LINE])
+    if len(hits) > 1:
+        raise PromoteError(f"edges.yaml has {len(hits)} such edges {src} -> {dst}: edit the right one by hand")
+    if not hits:
+        raise PromoteError(f"no edge {src} -> {dst} in edges.yaml any more")
+    return hits[0]
 
 
 def _neutral(do: list) -> list:
@@ -283,7 +293,7 @@ def apply(pack: Pack, change: dict) -> str:
         _edit_line(Path(change["file"]), change["line"], rf"expect:\s*{s}\b", f"goto: {change['screen']}")
         return f"{change['file']}:{change['line']}: expect -> goto {change['screen']}"
     if kind == "edge-to":
-        start = _edge_line(pack, change["src"], change["old"])
+        start = _edge_line(pack, change["src"], change["old"], change.get("do"))
         lines = edges_file.read_text().splitlines()
         pat = rf"\bto:\s*{re.escape(change['old'])}\b"
         for n in range(start, min(start + 10, len(lines) + 1)):

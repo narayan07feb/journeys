@@ -49,6 +49,7 @@ class JourneyOutcome:
     failure: str | None = None
     message: str = ""
     changes: list[str] = field(default_factory=list)  # proposals made by detours
+    start: str = "none"  # current, restart, clean, or none (Journeys did not start the app)
 
 
 class Runner:
@@ -68,6 +69,7 @@ class Runner:
         self._target: str | None = None  # the set a run targets (run_all)
         self._step_now: Step | None = None
         self._out: JourneyOutcome | None = None
+        self._hooked = False  # a hook ran since the last start: the app may have to read what it set
         self._since: object = None  # the driver's errors_mark() at the journey's start, or why there is none
 
     def run_all(self, journeys: list[Journey], target: str | None = None) -> list[JourneyOutcome]:
@@ -104,11 +106,14 @@ class Runner:
         return outs
 
     def journey(self, j: Journey) -> JourneyOutcome:
-        out = JourneyOutcome(j.name)
+        out = JourneyOutcome(j.name, start="none" if j.auto or not j.launch else
+                             "clean" if j.clear_state else "restart")
         self._journey, self._out = j, out
         self.run.data["journeys"].append(asdict(out))
         steps = j.steps
-        if j.launch:
+        if j.auto:
+            steps = [Step("start", "auto", j.line)] + steps
+        elif j.launch:
             steps = [Step("do", [{"launch": {"clear_state": True}} if j.clear_state else "launch"], j.line)] + steps
         self._total = len(steps) + len(j.after)
         passed = False
@@ -244,6 +249,8 @@ class Runner:
     # steps
     def _step(self, step: Step) -> str | None:
         arg = self._sub(step.arg)
+        if step.kind == "start":
+            return self._start()
         if step.kind == "expect":
             return self._expect(arg)
         if step.kind == "goto":
@@ -252,11 +259,7 @@ class Runner:
             self._do(to_commands({"see": arg}))
         elif step.kind == "not_see":
             self._do(to_commands({"not_see": arg}))
-            try:
-                fg = self.driver.foreground_app()
-            except DriverError:
-                fg = None
-            if fg is not None and not self.pack.owns(fg):
+            if fg := self._other_app():
                 raise StepFailed(f"not_see {arg}: {self.pack.app} is not on screen ({fg} is), so it proves nothing")
         elif step.kind == "do":
             self._do(to_commands(arg))
@@ -284,9 +287,15 @@ class Runner:
 
     def _do(self, commands: list) -> None:
         """Commands in the drivers' form (see actions.py); pack actions go through to_commands first."""
-        res = self.driver.do(commands)
-        if not res.ok:
-            raise StepFailed(res.message or "command failed")
+        starts = [i for i, c in enumerate(commands, 1) if c == "launchApp" or isinstance(c, dict) and "launchApp" in c]
+        cut = starts[-1] if self._hooked and starts else 0  # a later command that fails does not undo the start
+        for part in (commands[:cut], commands[cut:]):
+            if part:
+                res = self.driver.do(part)
+                if not res.ok:
+                    raise StepFailed(res.message or "command failed")
+                if cut:
+                    self._hooked = False  # the app has started since the last hook
 
     def current(self) -> str | None:
         return self.pack.map.identify(self.driver.look()).name
@@ -302,12 +311,64 @@ class Runner:
                 self.sleep(0.5)
         return name
 
+    def _other_app(self) -> str | None:
+        """The package on screen when it is not the pack's; None also when the driver cannot tell."""
+        try:
+            fg = self.driver.foreground_app()
+        except DriverError:
+            return None
+        return fg if fg is not None and not self.pack.owns(fg) else None
+
+    def _in_app(self) -> None:
+        """For a walk the journey did not ask for: the app must be in front for sure. A permission dialog is not it."""
+        try:
+            fg = self.driver.foreground_app()
+        except DriverError as e:
+            raise StepFailed(f"cannot tell which app is on screen: {e}") from None
+        if fg is None:
+            raise StepFailed("cannot tell which app is on screen")
+        if fg not in (self.pack.app, *self.pack.app_packages):
+            raise StepFailed(f"{fg} is on screen, not {self.pack.app}")
+
+    def _arrive(self, here: str, goal: str) -> None:
+        self._walk(here, goal, safe=True)
+        if other := self._other_app():  # its screen only looks like the app's
+            raise StepFailed(f"{other} is on screen, not {self.pack.app}")
+
+    def _start(self) -> str | None:
+        """start: auto. Walk to the journey's first screen from where the app is. When that cannot work, restart
+        the app once (its data stays) and walk from there; still lost, the first step fails and names the screen."""
+        first = self._journey.steps[0]
+        goal = self._sub(first.arg) if first.kind in ("expect", "goto") else None
+        if goal and not self._hooked:
+            try:
+                fg = self.driver.foreground_app()
+                here = self.current() if fg and self.pack.owns(fg) else None
+                if here and self.pack.map.path(here, goal, safe=True) is not None:
+                    self._arrive(here, goal)
+                    self._out.start = "current"
+                    return goal
+            except (StepFailed, DriverError, ActionError):  # a way that broke: the restart is the second try
+                pass
+        self._out.start = "restart"
+        self._do(to_commands(["launch"]))
+        if not goal:
+            return None
+        here = self._settled_on(goal)
+        if here and self.pack.map.path(here, goal, safe=True) is not None:
+            try:
+                self._arrive(here, goal)
+            except (StepFailed, DriverError, ActionError) as e:
+                raise StepFailed(f"on {here} after a restart, on the way to {goal}: {e}") from None
+            return goal
+        return here
+
     def _expect(self, want: str) -> str:
         got = self._settled_on(want)
         if got == want:
             return got
-        if self.heal and got and self.pack.map.path(got, want) is not None:
-            self._walk(got, want)
+        if self.heal and got and self.pack.map.path(got, want, safe=True) is not None:
+            self._walk(got, want, safe=True)
             j, step = self._journey, self._step_now
             self._propose(f"{j.name}: on {got} where {want} was expected; reached it by the map",
                           {"kind": "expect-to-goto", "file": str(j.file), "line": step.line, "screen": want})
@@ -323,24 +384,33 @@ class Runner:
         self._walk(here, want)
         return want
 
-    def _walk(self, here: str, want: str) -> None:
+    def _walk(self, here: str, want: str, safe: bool = False) -> None:
         """Follow map edges to `want`. An edge that lands on another known screen with a way on is
-        a detour: carry on from there. Its proposal is saved only once `want` is reached."""
+        a detour: carry on from there. Its proposal is saved only once `want` is reached. `safe`: a walk the
+        journey did not ask for: it never starts, stops or clears the app, and never taps in another one."""
         pending, broken = [], {}
         while here != want:
-            for edge in self.pack.map.path(here, want) or []:
+            for edge in self.pack.map.path(here, want, safe) or []:
                 if (edge.src, edge.dst) in broken:
                     raise StepFailed(f"edge {edge.src} -> {edge.dst} landed on "
                                      f"{broken[edge.src, edge.dst]} (again, after a detour)")
-                self._do(to_commands(self._sub(edge.do)))  # ${NAME} in edges gets its value too
+                cmds = to_commands(self._sub(edge.do))  # ${NAME} in edges gets its value too
+                for part in [[c] for c in cmds] if safe else [cmds]:  # one tap may open another app
+                    if safe:
+                        self._in_app()
+                    self._do(part)
                 got = self._settled_on(edge.dst)
+                if safe:
+                    self._in_app()
                 if got == edge.dst:
                     here = got
                     continue
-                if self.heal and got and self.pack.map.path(got, want) is not None:
+                if self.heal and got and self.pack.map.path(got, want, safe) is not None:
                     broken[edge.src, edge.dst] = got
+                    twins = sum((e.src, e.dst) == (edge.src, edge.dst) for e in self.pack.map.edges)
                     pending.append((f"edge {edge.src} -> {edge.dst} now lands on {got}",
-                                    {"kind": "edge-to", "src": edge.src, "old": edge.dst, "new": got}))
+                                    {"kind": "edge-to", "src": edge.src, "old": edge.dst, "new": got,
+                                     **({"do": edge.do} if twins > 1 else {})}))
                     here = got
                     break
                 raise StepFailed(f"edge {edge.src} -> {edge.dst} landed on {got or 'an unknown screen'}")
@@ -373,6 +443,7 @@ class Runner:
             raise StepFailed(f"{argv[0]}: {e}") from None
 
     def _hook(self, arg) -> None:
+        self._hooked = True
         name, args = (arg, {}) if isinstance(arg, str) else (arg.get("name"), arg.get("args") or {})
         p = self._script(self.pack.hooks[name], args)
         if p.returncode != 0:
@@ -426,6 +497,8 @@ class Runner:
         except ActionError:  # a tap the driver cannot send (a label outside its pattern subset): no options
             return
         failure = self.store.update_failure(fid, options=options)  # the store masks what it writes
+        if step.kind == "start":  # it was on its way to the first step's screen
+            step = self._journey.steps[0]
         target = step.arg if step.kind in ("expect", "goto") else None
         here = failure.get("screen")
         if here is None:
@@ -450,7 +523,7 @@ class Runner:
         self.run.save()
         last = out.steps[-1] if out.steps else None
         write_json(self.store.root / "live.json", {
-            "run": self.run.id, "journey": out.name, "status": out.status,
+            "run": self.run.id, "journey": out.name, "status": out.status, "start": out.start,
             "step": f"{len(out.steps)} of {self._total}", "text": last.text if last else "",
             "screen": next((s.screen for s in reversed(out.steps) if s.screen), None),
             "message": out.message, "updated": time.time(),

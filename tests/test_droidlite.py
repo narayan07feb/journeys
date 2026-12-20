@@ -48,6 +48,7 @@ def test_list_run_views_doctor(pack_dir, tmp_path):
 
     p = run_cmd("run", pack_dir, tmp_path, env={"JOURNEYS_DRIVER": "fake"}, id="set:everything")
     out = lines(p.stdout)
+    assert any("[start: restart]" in (x.get("message") or "") for x in out)
     final = {ln["case"]: ln for ln in out if "case" in ln and ln["status"] != "running"}
     assert final["open-display"]["status"] == "passed"
     assert final["search-settings"]["status"] == "failed"

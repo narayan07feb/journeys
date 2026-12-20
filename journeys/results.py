@@ -57,7 +57,8 @@ def mask(obj, plain: bool = True):
             obj = obj.replace(s, "•••").replace(escape(s), "•••")
         return obj
     if isinstance(obj, dict):
-        return {k: v if plain and k in _PLAIN and not isinstance(v, (dict, list)) else mask(v, plain)
+        return {k: v if plain and (k in _PLAIN and not isinstance(v, (dict, list)) or k == "start" and v in (
+                    "current", "restart", "clean", "none")) else mask(v, plain)
                 for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
         return [mask(v, plain) for v in obj]

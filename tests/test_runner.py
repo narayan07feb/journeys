@@ -11,6 +11,8 @@ from journeys.runner import Runner
 
 import yaml
 
+from conftest import restart_first
+
 
 @pytest.fixture
 def env(pack_dir, tmp_path):
@@ -76,6 +78,8 @@ def test_missing_element_and_crash(env):
 def test_expect_retries_then_fails(env):
     pack, app, driver, store, run, go = env
     app["start"] = "ABOUT"
+    restart_first(pack.root)
+    pack = Pack.load(pack.root)
     sleeps = []
     r = Runner(pack, driver, store, run, variables={}, sleep=sleeps.append, settle_tries=3, heal=False)
     (out,) = r.run_all(pack.select("open-display"))
@@ -225,7 +229,7 @@ def test_after_hooks_run_when_a_journey_passes_and_a_failed_one_fails_it(env, pa
 
 def test_after_hooks_run_when_a_step_fails_and_keep_the_first_failure(env, pack_dir):
     _, _, driver, store, run, _ = env
-    pack, log = _log_hooks(pack_dir, "- name: hk-bad\n  after: [{name: log, args: {x: fail}}]\n  steps:\n" + BAD)
+    pack, log = _log_hooks(pack_dir, "- name: hk-bad\n  start: restart\n  after: [{name: log, args: {x: fail}}]\n  steps:\n" + BAD)
     r = Runner(pack, driver, store, run, variables={}, sleep=lambda s: None, heal=False)
     (out,) = r.run_all([pack.journeys["hk-bad"]])
     assert out.status == "failed" and out.message.startswith("expected screen SETTINGS-ABOUT")
@@ -254,7 +258,7 @@ def test_set_before_runs_once_and_after_runs_last(env, pack_dir):
     _, _, driver, store, run, _ = env
     pack, log = _log_hooks(pack_dir, (
         "- name: hk-a\n  after: [{name: log, args: {j: a}}]\n  steps:\n" + GOOD +
-        "- name: hk-b\n  steps:\n" + BAD), SETS)
+        "- name: hk-b\n  start: restart\n  steps:\n" + BAD), SETS)
     r = Runner(pack, driver, store, run, variables={}, sleep=lambda s: None, heal=False)
     a, b = r.run_all(pack.select("flagged"), "flagged")
     assert (a.status, b.status) == ("passed", "failed")

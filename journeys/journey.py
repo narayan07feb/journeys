@@ -9,6 +9,7 @@ from .actions import BARE, FOREIGN
 
 YAML_WORDS = "YAML reads a bare on, off, yes or no as true or false: quote it"
 
+STARTS = {"auto": {}, "restart": {"launch": True}, "clean": {"launch": True, "clear_state": True}}
 KINDS = ("expect", "goto", "see", "not_see", "do", "input", "hook", "event", "flow")
 
 
@@ -36,6 +37,7 @@ class Journey:
     line: int = 1
     after: list = field(default_factory=list)  # hooks run when the journey ends, passed or failed
     left_out: list[str] = field(default_factory=list)  # what its import could not take from the flow
+    auto: bool = False  # start: auto: launch only when the app is not on a screen the map can go on from
 
 
 def load_journeys(path: Path) -> tuple[list[Journey], list[str]]:
@@ -51,10 +53,12 @@ def load_journeys(path: Path) -> tuple[list[Journey], list[str]]:
         if not isinstance(item, dict) or not item.get("name"):
             errors.append(f"{path}: a journey is a map with a name")
             continue
-        start = item.get("start") or {}
+        start = item.get("start")
+        auto = start in (None, "auto")  # an old map, even an empty one, always launches as it did
+        start = {} if start is None else STARTS.get(start, start) if isinstance(start, str) else start
         if not isinstance(start, dict) or set(start) - {"launch", "clear_state", yamlio.LINE} or not all(
                 isinstance(start.get(k, True), bool) for k in ("launch", "clear_state")):
-            errors.append(f"{yamlio.where(path, item)}: start is a map of launch and clear_state (true or false), not {yamlio.strip_lines(start)!r}")
+            errors.append(f"{yamlio.where(path, item)}: start is auto, restart or clean, or a map of launch and clear_state (true or false), not {yamlio.strip_lines(start)!r}")
             start = {}
         steps, ok = [], True
         tags = item.get("tags") or []
@@ -105,5 +109,6 @@ def load_journeys(path: Path) -> tuple[list[Journey], list[str]]:
                 str(item["name"]), path, steps, [str(t) for t in tags],
                 bool(start.get("launch", launch)), bool(start.get("clear_state", False)),
                 item.get(yamlio.LINE, 1), after, [str(n) for n in (lost if isinstance(lost, list) else [lost])],
+                launch and auto,
             ))
     return out, errors

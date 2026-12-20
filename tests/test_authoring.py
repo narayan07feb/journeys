@@ -210,7 +210,7 @@ def test_validate_reports_bad_start_kinds_screens_and_every_step_error(pack_dir,
     (d / "s.yaml").write_text("name: s\nstart: foo\nsteps:\n  - tapOn: X\n  - do: [{erase: true}]\n")
     assert cli(pack_dir, "validate") == 1
     out = capsys.readouterr().out
-    for want in ("start is a map of launch and clear_state", "kind is one of", "a screen is a map",
+    for want in ("start is auto, restart or clean, or a map of launch and clear_state", "kind is one of", "a screen is a map",
                  "s.yaml:4: a step is one of", "s.yaml:5: erase takes a number"):
         assert want in out, want
 
