@@ -13,8 +13,8 @@ _NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]") 
 
 
 def _runs(store: Store, pack: str) -> list[dict]:
-    """The pack's runs, oldest first: packs may share a state folder. A run that names no pack counts."""
-    return [r for r in store.runs() if r.get("pack") in (pack, None)]
+    """The pack's runs, oldest first: packs may share a state folder."""
+    return [r for r in store.runs() if r.get("pack") == pack]
 
 
 def coverage(pack: str, names, store: Store) -> list[dict]:
@@ -22,9 +22,9 @@ def coverage(pack: str, names, store: Store) -> list[dict]:
     last = {}
     for r in _runs(store, pack):
         for j in _journeys(r):
-            if j.get("status") in DONE and isinstance(j.get("name"), str):
-                last[j["name"]] = {"result": j["status"], "build": build_text(mask(j.get("build"))),
-                                   "time": _t(r.get("started"))}
+            when, name = _t(j.get("ended")) or _t(r.get("started")), j.get("name")  # runs on two devices overlap
+            if j.get("status") in DONE and isinstance(name, str) and when >= last.get(name, {"time": 0})["time"]:
+                last[name] = {"result": j["status"], "build": _xml(build_text(mask(j.get("build")))), "time": when}
     return [{"journey": n, **last.get(n, {"result": "never run", "build": "", "time": 0.0})} for n in sorted(names)]
 
 
@@ -37,8 +37,9 @@ def coverage_table(rows: list[dict]) -> str:
 
 
 def last_run(pack: str, store: Store) -> dict | None:
-    """The newest run of journeys (tap-all is not one: it alone has a dka field), also one that was killed: an older pass must not hide it."""
-    return next((r for r in reversed(_runs(store, pack)) if not (r.get("target") == "tap-all" and "dka" in r)), None)
+    """The newest run of journeys, also one that was killed: an older pass must not hide it. A tap-all is not one
+    (it has a dka field; a journey may have its name)."""
+    return next((r for r in reversed(_runs(store, pack)) if not (r.get("target") == "tap-all" and {"dka", "tap_all"} & set(r))), None)
 
 
 def junit(run: dict, store: Store) -> tuple[bytes, dict[str, int]]:
@@ -54,7 +55,7 @@ def junit(run: dict, store: Store) -> tuple[bytes, dict[str, int]]:
         if status != "passed":
             tag = "failure" if status == "failed" else "error"
             count[f"{tag}s"] += 1
-            message = message or f"{status}: it did not finish"
+            message = (mask(message) if isinstance(message, str) else "") or f"{status}: it did not finish"
             ET.SubElement(c, tag, message=_xml(message)).text = _xml(f"{message}\n{log}" if log else message)
         if out:
             ET.SubElement(c, "system-out").text = _xml(out)
@@ -66,7 +67,7 @@ def junit(run: dict, store: Store) -> tuple[bytes, dict[str, int]]:
              f"start: {j.get('start') or 'unknown'}\nbuild: {build_text(j.get('build')) or 'unknown'}")
     for h in run.get("hooks") if isinstance(run.get("hooks"), list) else []:
         if isinstance(h, dict) and h.get("status") != "passed":
-            case(f"set {h.get('phase')}: hook {h.get('hook')}", h.get("status"), h.get("message"))
+            case(f"set {h.get('phase')}: hook {mask(h.get('hook'), plain=False)}", h.get("status"), h.get("message"))
     if run.get("status") != "passed" and not count["failures"] + count["errors"]:  # stopped between journeys
         case("run", run.get("status"), run.get("error"))
     for k, v in count.items():

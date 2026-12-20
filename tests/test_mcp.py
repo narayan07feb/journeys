@@ -168,3 +168,17 @@ def test_run_status_shows_a_failed_set_hook(pack_dir, tmp_path):
     assert st["status"] == "failed" and [j["status"] for j in st["journeys"]] == ["passed", "passed"]
     assert st["error"] == "set after: hook cleanup exited 5: still on"
     assert [(h["phase"], h["status"]) for h in st["hooks"]] == [("before", "passed"), ("after", "failed")]
+
+
+def test_run_status_masks_a_build_kept_before_its_secret_was_known(pack_dir, tmp_path, monkeypatch):
+    from journeys.mcp_server import Server
+    from journeys.results import Store, set_secrets
+    store = Store(tmp_path / "masked")
+    run = store.new_run(pack="p", journeys=[{"name": "a", "status": "passed", "build": {"version_name": "hunter22"}}])
+    server = Server(pack_dir)
+    monkeypatch.setattr(server, "_store", lambda: store)
+    try:
+        set_secrets(["hunter22"])
+        assert server.run_status(run.id)["journeys"][0]["build"] == {"version_name": "•••"}
+    finally:
+        set_secrets([])

@@ -51,6 +51,7 @@ class JourneyOutcome:
     changes: list[str] = field(default_factory=list)  # proposals made by detours
     start: str = "none"  # current, restart, clean, or none (Journeys did not start the app)
     build: dict | None = None  # the app on the device at the journey's start (Driver.build), None when unknown
+    ended: float | None = None
 
 
 class Runner:
@@ -87,6 +88,7 @@ class Runner:
             if self._out is not None and self._out.status == "running":  # live.json and Droid Lite too
                 stop = self._mask(str(e)) or type(e).__name__  # keep a cleanup error noted before the stop
                 self._out.status, self._out.message = "failed", f"{stop} ({self._out.message})" if self._out.message else stop
+                self._out.ended = time.time()
                 try:
                     self._publish(self._out)
                 except Exception:  # the stop itself must still be recorded below
@@ -128,6 +130,7 @@ class Runner:
             passed = self._steps(j, out, steps)
         finally:  # cleanup runs whatever happened, so a server flag never stays set
             self._after(j, out, passed)
+        out.ended = time.time()
         self._publish(out)
         return out
 

@@ -135,12 +135,13 @@ class AdbDriver(Driver):
         def shell(*args: str) -> str:
             try:
                 p = self._adb("shell", *args)
-            except DriverError:  # one read that fails leaves the others
+            except (DriverError, ValueError):  # one read that fails (a path with a NUL) leaves the others
                 return ""
             return p.stdout.decode(errors="replace") if p.returncode == 0 else ""
         app = shlex.quote(self.app)
-        # the first block is the installed app; a "Hidden system packages" one after it is the factory version
-        m = re.search(rf"^  Package \[{re.escape(self.app)}\].*\n((?:   .*\n?)*)", shell("dumpsys", "package", app), re.M)
+        # a block under "Hidden system packages" is the factory version, not the installed app
+        dump = shell("dumpsys", "package", app).split("Hidden system packages:")[0]
+        m = re.search(rf"^  Package \[{re.escape(self.app)}\].*\n((?:   .*\n?)*)", dump, re.M)
         block = m.group(1) if m else ""
         code = re.search(r"^ +versionCode=(\d{1,19})(?!\S)", block, re.M)
         name = re.search(r"^ +versionName=(?!null\s*$)(.*\S)", block, re.M)
