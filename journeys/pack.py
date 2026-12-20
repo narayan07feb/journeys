@@ -344,14 +344,16 @@ class Pack:
             self.errors.append(f"{at}: a flow step runs a Maestro file: it needs driver: maestro, not {self.driver}")
         a = {"path": arg} if isinstance(arg, str) else arg
         if not isinstance(a, dict) or set(a) - {"path", "timeout_s", "env"} or not isinstance(a.get("path"), str):
-            self.errors.append(f"{at}: flow is a path, or {{path: ..., timeout_s: ..., env: {{...}}}}, not {arg!r}")
+            self.errors.append(f"{at}: flow is a path, or {{path: ..., timeout_s: ..., env: {{...}}}}, not "
+                               + (f"a map of {', '.join(map(str, a))}" if isinstance(a, dict) else repr(arg)))
             return
         t, env = a.get("timeout_s", 1), a.get("env", {})
         if type(t) is not int or t < 1:
             self.errors.append(f"{at}: flow timeout_s is a whole number of seconds from 1, not {t!r}")
-        if not isinstance(env, dict) or not all(isinstance(k, str) and re.fullmatch(r"[A-Za-z_]\w*", k)
-                                                and isinstance(v, str) for k, v in env.items()):
-            self.errors.append(f"{at}: flow env is a map of NAME: \"text\", not {env!r}; {QUOTE}")
+        bad = [str(k) for k, v in env.items() if not (isinstance(k, str) and re.fullmatch(r"[A-Za-z_]\w*", k)
+                                                      and isinstance(v, str))] if isinstance(env, dict) else ["it"]
+        if bad:  # names only: another value may be a secret
+            self.errors.append(f"{at}: flow env is a map of NAME: \"text\": {', '.join(bad)} is not; {QUOTE}")
         f = self.root / a["path"]
         if not f.is_file():
             self.errors.append(f"{at}: flow {a['path']} is not a file (paths start at the pack folder)")
@@ -359,7 +361,9 @@ class Pack:
         try:
             head = next(iter(yaml.safe_load_all(f.read_text(encoding="utf-8"))), None)
         except (OSError, ValueError, yaml.YAMLError) as e:
-            self.errors.append(f"{at}: flow {a['path']} cannot be read: {e}")
+            mark = getattr(e, "problem_mark", None)  # never the YAML error's own text: it quotes the file
+            self.errors.append(f"{at}: flow {a['path']} cannot be read: " + (
+                f"not valid YAML at line {mark.line + 1}" if mark else type(e).__name__))
             return
         app = head.get("appId") if isinstance(head, dict) else None
         if isinstance(app, str) and "${" not in app and app not in (self.app, *self.app_packages):

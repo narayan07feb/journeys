@@ -141,11 +141,14 @@ class MaestroDriver(AdbDriver):
     def run_flow(self, path: Path, env: dict[str, str], timeout_s: int) -> CommandResult:
         """The file runs where it is: its runFlow and runScript paths start at its own folder."""
         given = [x for k, v in env.items() for x in ("-e", f"{k}={v}")]
-        return self._result(self._run("test", *given, str(path), timeout=timeout_s))
+        return self._result(self._run("test", *given, str(path), timeout=timeout_s), env.values())
 
     @staticmethod
-    def _result(p: subprocess.CompletedProcess) -> CommandResult:
-        out = mask((p.stdout + p.stderr).strip())  # before the cut, which could leave half a secret
+    def _result(p: subprocess.CompletedProcess, hide=()) -> CommandResult:
+        out = (p.stdout + p.stderr).strip()
+        for v in sorted((v for v in hide if len(v) >= 3), key=len, reverse=True):
+            out = out.replace(v, "•••")
+        out = mask(out)  # before the cut, which could leave half a secret
         return CommandResult(p.returncode == 0, out[-500:] if p.returncode else "")
 
     def stop(self) -> None:

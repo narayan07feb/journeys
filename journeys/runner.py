@@ -114,10 +114,7 @@ class Runner:
         passed = False
         self._since = DriverError("the journey's start was not read")
         try:
-            try:
-                self._since = self.driver.errors_mark()
-            except DriverError as e:
-                self._since = e  # the journey still runs; it ends unverified
+            self._mark()
             passed = self._steps(j, out, steps)
         finally:  # cleanup runs whatever happened, so a server flag never stays set
             self._after(j, out, passed)
@@ -152,9 +149,17 @@ class Runner:
                         self._explore_failure(out.failure, step)
                     except DriverError as ex:  # the failure stands; explore just could not finish
                         self.store.update_failure(out.failure, explore_error=str(ex))
+                if j.after:  # a crash from here on is a hook's, not one of explore's taps
+                    self._mark()
                 return False
             self._publish(out)
         return True
+
+    def _mark(self) -> None:
+        try:
+            self._since = self.driver.errors_mark()
+        except DriverError as e:
+            self._since = e  # the journey still runs; the check says it cannot tell
 
     def _app_errors(self) -> tuple[str, str]:
         """(the log of the app's crashes and ANRs since the journey's start, why it cannot be told)."""
@@ -184,6 +189,14 @@ class Runner:
             self._publish(out)  # a slow cleanup shows on the live page too
         note = "after: " + "; ".join(errors) if errors else ""
         if not passed:  # the first failure stays the journey's failure; the cleanup error is added to it
+            if j.after and out.failure:
+                log, unsure = self._app_errors()
+                if log:
+                    note = "; ".join(x for x in (note, "the app crashed or stopped responding during after:") if x)
+                    had = (self.store.failure(out.failure) or {}).get("log")
+                    self.store.update_failure(out.failure, log=f"{had}\n{log}" if had else log)
+                elif unsure:
+                    note = "; ".join(x for x in (note, f"crash check after the hooks unverified: {unsure}") if x)
             if note:
                 out.message = f"{out.message} ({note})" if out.message else note
             return

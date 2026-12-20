@@ -11,8 +11,8 @@ from .base import Driver, DriverError, focused_package
 
 _STAMP = re.compile(r"\s*(\d+\.\d+)\s")  # logcat -v epoch
 # am_crash: [pid, user, process, flags, ...], am_anr: [user, pid, package, flags, ...]; logcat prints the tag's
-# number when it has no name for it. A message's next lines repeat the tag without the [.
-_EVENT = re.compile(r"\s(?:am_crash|am_anr|\[(?:30039|30008)\])\s*:\s*\[(.*)")
+# number when it has no name for it.
+_EVENT = re.compile(r"\s(?:(am_crash|\[30039\])|am_anr|\[30008\])\s*:\s*(.*)")
 
 
 class AdbDriver(Driver):
@@ -65,7 +65,7 @@ class AdbDriver(Driver):
 
     def _log_rows(self, buffer: str) -> list[tuple[float, str]]:
         """(time, line) of a log buffer, oldest first. Read-only: no -c, no -G."""
-        p = self._adb("logcat", "-d", "-b", buffer, "-v", "threadtime", "-v", "epoch")
+        p = self._adb("logcat", "-d", "-b", buffer, "-v", "threadtime", "-v", "epoch", "*:V")  # never ANDROID_LOG_TAGS
         if p.returncode != 0:
             raise DriverError(f"the {buffer} log could not be read: {p.stderr.decode(errors='replace').strip()[:200]}")
         return [(float(m.group(1)), ln) for ln in p.stdout.decode(errors="replace").splitlines()
@@ -74,20 +74,23 @@ class AdbDriver(Driver):
     def app_errors(self, since: float, packages: set[str]) -> str:
         """Android writes am_crash (Java and native) and am_anr to the events log."""
         rows = self._log_rows("events")
-        hits, ids, cut = [], set(), False
+        hits, pids, cut, record = [], set(), False, None
         for t, ln in rows:
             m = _EVENT.search(ln) if t >= since else None
             if not m:
                 continue
-            fields = [f.strip() for f in m.group(1).split(",")]
+            if not m.group(2).startswith("[") and ln[:m.start()] == record:
+                continue  # the next line of that record's message: same time, pid and tid, the tag again
+            record = ln[:m.start()]
+            fields = [f.strip() for f in m.group(2).removeprefix("[").split(",")]
             if len(fields) < 4:  # the line was cut: whose crash it is cannot be told
                 cut = True
             elif fields[2].split(":")[0] in packages:  # pkg:process is the app too
                 hits.append(ln.strip())
-                ids |= set(fields[:2])
+                pids.add(fields[0 if m.group(1) else 1])
         if hits:
             try:
-                trace = self._trace(since, ids, packages)
+                trace = self._trace(since, pids, packages)
             except DriverError as e:  # the crash itself is certain
                 trace = f"({e})"
             return mask("\n".join(hits))[:2000] + "\n" + mask(trace)[:6000]  # masked before the cut
@@ -97,14 +100,14 @@ class AdbDriver(Driver):
             raise DriverError("the events log does not go back to the journey's start")
         return ""
 
-    def _trace(self, since: float, ids: set[str], packages: set[str]) -> str:
+    def _trace(self, since: float, pids: set[str], packages: set[str]) -> str:
         """The app's own stack traces, never another app's. A Java trace is logged by the crashed process, a
         native one by a helper process that names it (>>> pkg <<<)."""
         by_pid: dict[str, list[str]] = {}
         for t, ln in self._log_rows("crash"):
             if t >= since:
                 by_pid.setdefault((ln.split() + [""])[1], []).append(ln)
-        return "\n".join(ln for pid, lines in by_pid.items() for ln in lines if pid in ids or any(
+        return "\n".join(ln for pid, lines in by_pid.items() for ln in lines if pid in pids or any(
             f">>> {p}{end}" in x for x in lines for p in packages for end in (" ", ":")))
 
     def is_emulator(self) -> bool:

@@ -50,7 +50,7 @@ def promote_journey(pack: Pack, name: str, accept_lossy: bool = False) -> str:
         raise PackError(f"draft {name} has errors; fix them first:\n" + "\n".join(errs))
     if sum(j.file == d.file for j in pack.drafts.values()) > 1:
         raise PackError(f"{d.file} holds more than one draft: give {name} its own file first")
-    lost = d.left_out or import_left_out(pack, d)
+    lost = d.left_out or [n.split(": ")[0] for n in import_left_out(pack, d)]  # old records hold values
     if lost and not accept_lossy:
         raise PackError(f"draft {name} is not the whole flow: its import left out {len(lost)} thing(s):\n"
                         + "\n".join(f"  {n}" for n in lost)
