@@ -83,6 +83,10 @@ class Driver(ABC):
         DriverError when it cannot tell: that is never "none"."""
         raise DriverError("this driver cannot read the app's crashes")
 
+    def build(self) -> dict | None:
+        """The app on the device: {version_name, version_code, sha256}, each None when it cannot be told."""
+        return None
+
     def run_flow(self, path: Path, env: dict[str, str], timeout_s: int) -> CommandResult:
         """Run a team's own flow file as it is."""
         raise DriverError("a flow step runs a Maestro file: it needs the maestro driver")

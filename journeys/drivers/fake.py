@@ -84,6 +84,9 @@ class FakeDriver(Driver):
     def crash_log(self) -> str:
         return "FATAL EXCEPTION: main (fake)" if self.crashed else ""
 
+    def build(self) -> dict:
+        return {"version_name": "fake", "version_code": None, "sha256": None}  # never taken for a real build
+
     def errors_mark(self) -> int:
         return self.crashes
 

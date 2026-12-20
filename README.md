@@ -86,6 +86,7 @@ Journeys never picks a device: every real run names one with `--serial`.
 | `proposals [P-n] [--all]` | Open proposals, or one in full. |
 | `promote P-n [--name X]` / `reject P-n --why ...` | Decide a proposal. |
 | `history [--last N]` | Recent results per journey; flaky ones marked. |
+| `results [--junit FILE]` | Every journey with its last result, the app's build and the date / the newest run as JUnit XML for CI. |
 | `serve [--port 8765]` / `watch` | Tracker page on 127.0.0.1 / live state as JSON lines. |
 | `tracker [--json]` | The tracker's four parts as text or JSON. |
 | `sync [--dry-run] [--prune] [--accept FILE] [--decline FILE]` / `check-sync` | Keep the journeys and the team's flow files as one (pack.yaml `sync:`) / list the drift. |

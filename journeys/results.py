@@ -48,6 +48,15 @@ _PLAIN = {"status", "kind", "id", "name", "hook_key", "actor", "action", "failur
           "serial", "pack", "journey", "file", "line", "index", "started", "ended", "dka"}
 
 
+def build_text(build) -> str:
+    """The app's build for people: "1.2 (34) 0123456789ab", with what is known of it; "" when nothing is."""
+    if not isinstance(build, dict):
+        return ""
+    name, code, sha = (build.get(k) for k in ("version_name", "version_code", "sha256"))
+    return " ".join(x for x in (name if isinstance(name, str) else "", f"({code})" if isinstance(code, int) else "",
+                                sha[:12] if isinstance(sha, str) else "") if x)
+
+
 def mask(obj, plain: bool = True):
     """obj with each secret, raw or regex-escaped, replaced by •••, in every string inside it, except
     keys and (with plain) the _PLAIN fields. plain=False for values a caller passed in (tool arguments)."""

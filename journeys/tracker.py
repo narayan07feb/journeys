@@ -17,7 +17,7 @@ DECIDE = {"proposal.promote", "proposal.reject"}
 
 def _t(v) -> float:
     """A time from a state file, or 0: never NaN, infinity or a date the clock cannot show."""
-    ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and 0 < v < 1e11
+    ok = isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < 1e11  # also false for NaN
     return float(v) if ok else 0.0
 
 

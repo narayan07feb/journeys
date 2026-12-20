@@ -17,7 +17,7 @@ from .drivers import DRIVERS
 from .drivers import TOOLS as DRIVER_NAMES
 from .heal import promote, reject
 from .pack import Pack, PackError
-from .results import Store, read_json, write_json
+from .results import Store, mask, read_json, write_json
 
 PROTOCOL = "2025-06-18"
 
@@ -136,8 +136,9 @@ class Server:
         status = run["status"]
         if status == "running" and not self._alive(store, run_id) and (store.root / "mcp-runs" / f"{run_id}.json").exists():
             status = "stopped (the run process ended without finishing)"
-        out = {"run_id": run_id, "status": status, "journeys": [
-            {k: j.get(k) for k in ("name", "status", "start", "failure", "message", "changes")} for j in run["journeys"]]}
+        out = {"run_id": run_id, "status": status, "journeys": [  # masked again: a value may have become a secret since the run
+            {k: j.get(k) for k in ("name", "status", "start", "build", "failure", "message", "changes")} for j in run["journeys"]]}
+        out["journeys"] = mask(out["journeys"])
         return {**out, **{k: run[k] for k in ("error", "hooks") if run.get(k)}}  # a set's before:/after: too
 
     def wait_run(self, run_id: str, timeout_s: int = 300) -> dict:
