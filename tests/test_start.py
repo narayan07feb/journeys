@@ -137,13 +137,16 @@ def test_a_wrong_start_is_an_error(tmp_path, bad):
 
 
 @pytest.mark.parametrize("device,skips", [
-    ("same", True), ("other build", False), ("split", False), ("absent", False), ("no sha256sum", False)])
+    ("same", True), ("other build", False), ("split", False), ("absent", False), ("no sha256sum", False),
+    ("two sums", False)])
 def test_install_skips_only_the_very_same_build(pack_dir, tmp_path, capsys, device, skips):
     (pack_dir / "app.apk").write_bytes(b"new build")
     sha = hashlib.sha256(b"old" if device == "other build" else b"new build").hexdigest()
     path = {"absent": "exit 1", "split": "echo package:/d/base.apk; echo package:/d/split.apk"}.get(
         device, "echo 'package:/d/a b/base.apk'")
     hashed = "exit 127" if device == "no sha256sum" else f"echo '{sha}  /d/a b/base.apk'"
+    if device == "two sums":
+        hashed += "; echo more"
     adb = pack_dir / "adb"  # never the real one on PATH
     adb.write_text(f"""#!/bin/sh
 echo "$*" >> calls
@@ -246,3 +249,93 @@ def test_install_never_probes_for_a_step_that_is_not_a_plain_install(pack_dir, t
     f.write_text(f.read_text() + f"install:\n  - {step}\n")
     assert main(["--pack", str(pack_dir), "--state", str(tmp_path / "s"), "install", "--serial", "emu-1"]) == 0
     assert len((pack_dir / "calls").read_text().splitlines()) == 1
+
+
+def _to_other(go, screen="ABOUT", package="com.other"):
+    go.d.app["screens"][screen]["package"] = package
+
+
+@pytest.mark.parametrize("heal", [False, True])
+def test_no_command_of_an_edge_runs_in_another_app(go, heal):
+    _to_other(go)  # the tap on About opens another app; the text after it must not be typed there
+    _edges(go, lambda es: [{**e, "do": [*e["do"], {"type": "private"}]} if e["to"] == "SETTINGS-ABOUT" else e for e in es])
+    for steps, start in (([{"expect": "SETTINGS-ABOUT"}], "auto"),
+                         ([{"expect": "SETTINGS-HOME"}, {"expect": "SETTINGS-ABOUT"}], "restart")):
+        out = go(*steps, start=start, heal=heal)
+        assert out.status == "failed" and {"inputText": "private"} not in go.d.log
+        assert out.changes == []
+
+
+def test_healing_does_not_pass_on_another_apps_screen(go):
+    _to_other(go)
+    out = go({"expect": "SETTINGS-HOME"}, {"expect": "SETTINGS-ABOUT"}, heal=True)
+    assert out.status == "failed" and out.changes == [] and "com.other is on screen" in out.message
+
+
+@pytest.mark.parametrize("front", [None, DriverError("gone"), "com.google.android.permissioncontroller"])
+def test_the_walk_needs_to_know_that_the_app_is_in_front(go, monkeypatch, front):
+    def fg():
+        if isinstance(front, Exception):
+            raise front
+        return front
+    monkeypatch.setattr(go.d, "foreground_app", fg)
+    out = go({"expect": "SETTINGS-ABOUT"})
+    assert out.status == "failed" and "on screen" in out.message
+    assert not [c for c in go.d.log if isinstance(c, dict)]  # no tap, no scroll
+    assert go({"expect": "SETTINGS-HOME"}).status == "passed"  # nothing to walk: the launch was enough
+
+
+def test_explore_never_taps_in_another_app(go):
+    _to_other(go, "HOME")
+    out = go({"expect": "SETTINGS-ABOUT"}, heal=True)
+    assert out.status == "failed" and not [c for c in go.d.log if isinstance(c, dict) and "tapOn" in c]
+
+
+def test_a_promoted_detour_changes_the_edge_that_ran(go):
+    from journeys.heal import PromoteError, promote
+    _edges(go, lambda es: [{"from": "SETTINGS-HOME", "to": "SETTINGS-DISPLAY", "do": ["launch"]}, *es,
+                           {"from": "SETTINGS-ABOUT", "to": "SETTINGS-SEARCH", "do": [{"tap": "Find"}]},
+                           {"from": "SETTINGS-SEARCH", "to": "SETTINGS-DISPLAY", "do": [{"tap": "Show"}]}])
+    s = go.d.app["screens"]
+    next(e for e in s["HOME"]["elements"] if e["text"].startswith("Display"))["to"] = "SEARCH"
+    s["SEARCH"]["elements"].append({"kind": "Button", "text": "Show", "to": "DISPLAY"})
+    out = go({"expect": "SETTINGS-DISPLAY"}, heal=True)
+    assert out.status == "passed" and len(out.changes) == 1, out.message
+    f = go.root / "map" / "edges.yaml"
+    promote(Pack.load(go.root), go.store, out.changes[0])
+    edges = [e for e in yaml.safe_load(f.read_text())["edges"] if e["from"] == "SETTINGS-HOME"]
+    assert [e["to"] for e in edges if e["do"] == ["launch"]] == ["SETTINGS-DISPLAY"]
+    assert [e["to"] for e in edges if e["do"][-1] == {"tap": "/Display.*/"}] == ["SETTINGS-SEARCH"]
+    twin = {"from": "SETTINGS-HOME", "to": "SETTINGS-ABOUT", "do": ["back"]}
+    _edges(go, lambda es: [*es, twin, twin])
+    pid = go.store.add_proposal({"summary": "s", "run": "r", "journey": "j", "change": {
+        "kind": "edge-to", "src": "SETTINGS-HOME", "old": "SETTINGS-ABOUT", "new": "SETTINGS-SEARCH"}})
+    with pytest.raises(PromoteError, match="3 such edges"):
+        promote(Pack.load(go.root), go.store, pid)
+
+
+def test_a_failed_command_after_the_launch_does_not_undo_the_start(go):
+    go({"hook": "note"}, {"do": ["launch", {"tap": "Missing"}]}, start={"launch": False})
+    assert go({"expect": "SETTINGS-HOME"}, same_run=go.runner).start == "current"
+
+
+def test_a_lost_driver_on_the_way_keeps_the_screens_in_the_message(go, monkeypatch):
+    real = go.d.do
+
+    def do(cmds):
+        if cmds != ["launchApp"]:
+            raise DriverError("hierarchy unavailable")
+        return real(cmds)
+    monkeypatch.setattr(go.d, "do", do)
+    out = go({"expect": "SETTINGS-ABOUT"})
+    assert "on SETTINGS-HOME after a restart, on the way to SETTINGS-ABOUT: hierarchy unavailable" in out.message
+
+
+def test_a_synced_flow_and_the_live_panel_tell_the_start(go):
+    from journeys.live import panel
+    from journeys.results import read_json
+    from journeys.sync import render
+    go({"expect": "SETTINGS-HOME"})
+    assert ["Start", "restart"] in panel(read_json(go.store.root / "live.json", {}))["rows"]
+    pack = Pack.load(go.root)
+    assert "# note: j.yaml:" in render(pack, pack.journeys["j"])

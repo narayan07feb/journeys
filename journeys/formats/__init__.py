@@ -103,6 +103,9 @@ def journey_commands(pack: Pack, j: Journey, tool: str, notes: list[str]) -> lis
     cmds, here = [], None
     if j.launch:
         cmds.append({"launchApp": {"clearState": True}} if j.clear_state else "launchApp")
+    if j.auto and j.steps[0].kind == "expect":
+        notes.append(f"{j.file.name}:{j.line}: start: auto walks to {j.steps[0].arg} in Journeys; the {tool} test "
+                     "launches the app and expects that screen at once")
     for s in j.steps:
         at = f"{j.file.name}:{s.line}"
         if s.kind == "expect":

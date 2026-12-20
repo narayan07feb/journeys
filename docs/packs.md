@@ -194,8 +194,9 @@ steps:
 - `start: restart` always restarts the app and keeps its data. `start: clean` clears its data too.
 - `start: {launch: false}` leaves the app as it is. The older maps still work: `{launch: true}` is `restart`,
   `{clear_state: true}` is `clean`.
-- The walk to the first screen never uses an edge that starts, stops or clears the app, and never taps in another app
-  (a package that is not `app` or in `app_packages`).
+- The walk to the first screen never uses an edge that starts, stops or clears the app, and never acts in another app:
+  the one in front must be `app` or in `app_packages`. The same holds when healing walks on from an `expect`. A permission
+  dialog is another app: list its package in `app_packages` when the map has its screen.
 
 Each result says how it started: `current`, `restart`, `clean`, or `none` (Journeys did not start the app). A run never
 installs or uninstalls the app. `journeys install` skips a plain `adb -s {serial} install [-r -t -d -g] X.apk` step when the device already has

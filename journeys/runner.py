@@ -287,11 +287,15 @@ class Runner:
 
     def _do(self, commands: list) -> None:
         """Commands in the drivers' form (see actions.py); pack actions go through to_commands first."""
-        res = self.driver.do(commands)
-        if not res.ok:
-            raise StepFailed(res.message or "command failed")
-        if any(c == "launchApp" or isinstance(c, dict) and "launchApp" in c for c in commands):
-            self._hooked = False  # the app has started since the last hook
+        starts = [i for i, c in enumerate(commands, 1) if c == "launchApp" or isinstance(c, dict) and "launchApp" in c]
+        cut = starts[-1] if self._hooked and starts else 0  # a later command that fails does not undo the start
+        for part in (commands[:cut], commands[cut:]):
+            if part:
+                res = self.driver.do(part)
+                if not res.ok:
+                    raise StepFailed(res.message or "command failed")
+                if cut:
+                    self._hooked = False  # the app has started since the last hook
 
     def current(self) -> str | None:
         return self.pack.map.identify(self.driver.look()).name
@@ -314,6 +318,17 @@ class Runner:
         except DriverError:
             return None
         return fg if fg is not None and not self.pack.owns(fg) else None
+
+    def _in_app(self) -> None:
+        """For a walk the journey did not ask for: the app must be in front for sure. A permission dialog is not it."""
+        try:
+            fg = self.driver.foreground_app()
+        except DriverError as e:
+            raise StepFailed(f"cannot tell which app is on screen: {e}") from None
+        if fg is None:
+            raise StepFailed("cannot tell which app is on screen")
+        if fg not in (self.pack.app, *self.pack.app_packages):
+            raise StepFailed(f"{fg} is on screen, not {self.pack.app}")
 
     def _arrive(self, here: str, goal: str) -> None:
         self._walk(here, goal, safe=True)
@@ -343,7 +358,7 @@ class Runner:
         if here and self.pack.map.path(here, goal, safe=True) is not None:
             try:
                 self._arrive(here, goal)
-            except (StepFailed, ActionError) as e:
+            except (StepFailed, DriverError, ActionError) as e:
                 raise StepFailed(f"on {here} after a restart, on the way to {goal}: {e}") from None
             return goal
         return here
@@ -379,17 +394,23 @@ class Runner:
                 if (edge.src, edge.dst) in broken:
                     raise StepFailed(f"edge {edge.src} -> {edge.dst} landed on "
                                      f"{broken[edge.src, edge.dst]} (again, after a detour)")
-                if safe and (other := self._other_app()):
-                    raise StepFailed(f"{other} is on screen, not {self.pack.app}")
-                self._do(to_commands(self._sub(edge.do)))  # ${NAME} in edges gets its value too
+                cmds = to_commands(self._sub(edge.do))  # ${NAME} in edges gets its value too
+                for part in [[c] for c in cmds] if safe else [cmds]:  # one tap may open another app
+                    if safe:
+                        self._in_app()
+                    self._do(part)
                 got = self._settled_on(edge.dst)
+                if safe:
+                    self._in_app()
                 if got == edge.dst:
                     here = got
                     continue
                 if self.heal and got and self.pack.map.path(got, want, safe) is not None:
                     broken[edge.src, edge.dst] = got
+                    twins = sum((e.src, e.dst) == (edge.src, edge.dst) for e in self.pack.map.edges)
                     pending.append((f"edge {edge.src} -> {edge.dst} now lands on {got}",
-                                    {"kind": "edge-to", "src": edge.src, "old": edge.dst, "new": got}))
+                                    {"kind": "edge-to", "src": edge.src, "old": edge.dst, "new": got,
+                                     **({"do": edge.do} if twins > 1 else {})}))
                     here = got
                     break
                 raise StepFailed(f"edge {edge.src} -> {edge.dst} landed on {got or 'an unknown screen'}")
@@ -502,7 +523,7 @@ class Runner:
         self.run.save()
         last = out.steps[-1] if out.steps else None
         write_json(self.store.root / "live.json", {
-            "run": self.run.id, "journey": out.name, "status": out.status,
+            "run": self.run.id, "journey": out.name, "status": out.status, "start": out.start,
             "step": f"{len(out.steps)} of {self._total}", "text": last.text if last else "",
             "screen": next((s.screen for s in reversed(out.steps) if s.screen), None),
             "message": out.message, "updated": time.time(),

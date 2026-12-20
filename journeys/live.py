@@ -145,4 +145,4 @@ def panel(live: dict) -> dict:
     """Droid Lite's watch line: a title, a status and rows."""
     return {"title": f"{live.get('journey', '')} ({live.get('run', '')})", "status": live.get("status", ""),
             "rows": [["Step", f"{live.get('step', '')}: {live.get('text', '')}"],
-                     ["Screen", live.get("screen") or "?"], *([["Error", live["message"]]] if live.get("message") else [])]}
+                     ["Screen", live.get("screen") or "?"], *([["Start", live["start"]]] if live.get("start") else []), *([["Error", live["message"]]] if live.get("message") else [])]}

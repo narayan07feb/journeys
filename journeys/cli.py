@@ -538,9 +538,6 @@ def cmd_export(args) -> int:
         flow, notes = export(pack, j)
     except ActionError as e:
         raise PackError(f"{j.name}: {e}") from None
-    if j.auto and j.steps[0].kind == "expect":
-        notes.append(f"{j.file.name}:{j.line}: start: auto walks to {j.steps[0].arg} in Journeys; the test launches the "
-                     "app and expects that screen at once")
     if args.out:
         try:
             out = open(args.out, "x")  # never over the team's file

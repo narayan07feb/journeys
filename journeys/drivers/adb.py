@@ -27,9 +27,10 @@ def same_build(adb: list[str], app: str, apk: Path, cwd: Path) -> bool:
         paths = shell(f"pm path {shlex.quote(app)}").splitlines()
         if len(paths) != 1 or not paths[0].startswith("package:/"):
             return False
-        got = shell(f"sha256sum {shlex.quote(paths[0].removeprefix('package:'))}").split()
+        path = paths[0].removeprefix("package:")
+        got = shell(f"sha256sum {shlex.quote(path)}")
         with open(apk, "rb") as f:
-            return got[:1] == [hashlib.file_digest(f, "sha256").hexdigest()]
+            return got == f"{hashlib.file_digest(f, 'sha256').hexdigest()}  {path}"
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return False
 
