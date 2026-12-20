@@ -130,6 +130,24 @@ class AdbDriver(Driver):
         return "\n".join(ln for pid, lines in by_pid.items() for ln in lines if pid in pids or any(
             f">>> {p}{end}" in x for x in lines for p in packages for end in (" ", ":")))
 
+    def build(self) -> dict:
+        """Read-only. The sha is of the installed APK file; an app in split APKs has no single one."""
+        def shell(*args: str) -> str:
+            p = self._adb("shell", *args)
+            return p.stdout.decode(errors="replace") if p.returncode == 0 else ""
+        app = shlex.quote(self.app)
+        # the first block is the installed app; a "Hidden system packages" one after it is the factory version
+        m = re.search(rf"^  Package \[{re.escape(self.app)}\].*\n((?:   .*\n?)*)", shell("dumpsys", "package", app), re.M)
+        block = m.group(1) if m else ""
+        code = re.search(r"^ +versionCode=(\d+)", block, re.M)
+        name = re.search(r"^ +versionName=(.+)", block, re.M)
+        paths = shell("pm", "path", app).strip().splitlines()
+        sha = None
+        if len(paths) == 1 and paths[0].startswith("package:/"):
+            sha = re.match(r"([0-9a-f]{64}) ", shell("sha256sum", shlex.quote(paths[0].removeprefix("package:"))))
+        return {"version_name": name.group(1).strip() if name else None,
+                "version_code": int(code.group(1)) if code else None, "sha256": sha.group(1) if sha else None}
+
     def is_emulator(self) -> bool:
         if (self.serial or "").startswith("emulator-"):
             return True

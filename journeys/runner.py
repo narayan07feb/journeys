@@ -50,6 +50,7 @@ class JourneyOutcome:
     message: str = ""
     changes: list[str] = field(default_factory=list)  # proposals made by detours
     start: str = "none"  # current, restart, clean, or none (Journeys did not start the app)
+    build: dict | None = None  # the app on the device at the journey's start (Driver.build), None when unknown
 
 
 class Runner:
@@ -119,6 +120,10 @@ class Runner:
         passed = False
         self._since = DriverError("the journey's start was not read")
         try:
+            try:
+                out.build = self.driver.build()
+            except DriverError:  # unknown: never a reason for the journey to fail
+                pass
             self._mark()
             passed = self._steps(j, out, steps)
         finally:  # cleanup runs whatever happened, so a server flag never stays set

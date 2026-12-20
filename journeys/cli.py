@@ -16,7 +16,7 @@ from .drivers import DRIVERS, TOOLS, availability
 from .drivers.base import Driver, DriverError
 from .heal import PromoteError
 from .pack import Pack, PackError
-from .results import RUN_ID, Store, default_state_dir, mask, set_secrets
+from .results import RUN_ID, Store, build_text, default_state_dir, mask, set_secrets
 from .runner import Runner, check_driver
 
 
@@ -269,6 +269,8 @@ def cmd_run(args) -> int:
             line += f"  {o.message}"
         if o.start:
             line += f"  [start: {o.start}]"
+        if build := build_text(mask(o.build)):
+            line += f"  [build: {build}]"
         print(line)
     for h in run.data.get("hooks", []):
         print(f"{h['status']:7} set {h['phase']}: hook {h['hook']}" + (f"  {h['message']}" if h["message"] else ""))
@@ -328,6 +330,22 @@ def cmd_history(args) -> int:
     for name, h in sorted(hist.items()):
         marks = "".join("." if r == "passed" else "F" for r in h["results"])
         print(f"{name:30} {marks:12} {h['passed']}/{len(h['results'])} passed{'  FLAKY' if h['flaky'] else ''}")
+    return 0
+
+
+def cmd_results(args) -> int:
+    from .report import coverage, coverage_table, junit, last_run
+    pack = _load(args)
+    store = _store(args, pack)
+    if not args.junit:
+        print(coverage_table(coverage(pack.journeys, store)))
+        return 0
+    run = last_run(store)
+    if run is None:
+        raise PackError(f"pack {pack.name} has no run yet: nothing to write to {args.junit}")
+    xml, count = junit(run, store)
+    Path(args.junit).write_bytes(xml)
+    print(f"{args.junit}: run {run.get('id')}, " + ", ".join(f"{n} {k}" for k, n in count.items()))
     return 0
 
 
@@ -704,6 +722,9 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--last", type=int, default=10)
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_history)
+    s = sub.add_parser("results", help="every journey with its last result, build and date")
+    s.add_argument("--junit", metavar="FILE", help="write the newest run as a JUnit XML file instead")
+    s.set_defaults(fn=cmd_results)
     s = sub.add_parser("tracker", help="runs, work queue, agent activity and agent usage")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_tracker)

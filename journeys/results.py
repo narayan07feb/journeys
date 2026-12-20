@@ -48,6 +48,17 @@ _PLAIN = {"status", "kind", "id", "name", "hook_key", "actor", "action", "failur
           "serial", "pack", "journey", "file", "line", "index", "started", "ended", "dka"}
 
 
+_SHA = re.compile(r"[0-9a-f]{64}")
+
+
+def build_text(build) -> str:
+    """The app's build for people: "1.2 (34) 0123456789ab", with what is known of it; "" when nothing is."""
+    if not isinstance(build, dict):
+        return ""
+    name, code, sha = (build.get(k) for k in ("version_name", "version_code", "sha256"))
+    return " ".join(x for x in (str(name or ""), f"({code})" if code is not None else "", str(sha or "")[:12]) if x)
+
+
 def mask(obj, plain: bool = True):
     """obj with each secret, raw or regex-escaped, replaced by •••, in every string inside it, except
     keys and (with plain) the _PLAIN fields. plain=False for values a caller passed in (tool arguments)."""
@@ -58,7 +69,7 @@ def mask(obj, plain: bool = True):
         return obj
     if isinstance(obj, dict):
         return {k: v if plain and (k in _PLAIN and not isinstance(v, (dict, list)) or k == "start" and v in (
-                    "current", "restart", "clean", "none")) else mask(v, plain)
+                    "current", "restart", "clean", "none") or k == "sha256" and _SHA.fullmatch(str(v))) else mask(v, plain)
                 for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
         return [mask(v, plain) for v in obj]

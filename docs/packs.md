@@ -202,6 +202,12 @@ Each result says how it started: `current`, `restart`, `clean`, or `none` (Journ
 installs or uninstalls the app. `journeys install` skips a plain `adb -s {serial} install [-r -t -d -g] X.apk` step when the device already has
 that very file (same SHA-256). It runs every other step, and installs when it cannot tell (split APKs, `--user`, a Gradle task).
 
+Each result also has the app's `build`, read at the journey's start: `version_name`, `version_code` and the `sha256` of the
+installed APK. A part that cannot be read is null (the sha of an app in split APKs always is); it never fails a journey.
+
+`journeys results` lists every journey of the pack with its last finished result, the build and the date. `journeys results
+--junit FILE` writes the newest run (not a tap-all) for CI: `failed` is a failure, `unverified` or never finished an error.
+
 ### A team's Maestro flow as it is
 
 ```yaml

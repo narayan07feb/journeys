@@ -114,6 +114,11 @@ class Phone:
         self.settings: dict[str, str] = {}
         self.events = [f"{time.time() - 60:.3f}  1000  1200 I am_proc_start: [0,122,10001,com.other,,]"]
         self.crashes_seen = 0
+        self.apks, self.sha = ["/data/app/x/base.apk"], "ab" * 32
+        self.package = (f"Packages:\n  Package [{self.pkg}.other] (1a):\n    versionCode=9 minSdk=23\n    versionName=9.9\n"
+                        f"  Package [{self.pkg}] (2b):\n    userId=10001\n    versionCode=34 minSdk=23 targetSdk=35\n"
+                        f"    versionName=1.2 beta\n\nHidden system packages:\n  Package [{self.pkg}] (3c):\n"
+                        f"    versionCode=1 minSdk=23\n    versionName=0.1\n")
 
     # what the phone shows
     def _elements(self):
@@ -148,6 +153,12 @@ class Phone:
             if self.focus == "null":  # nothing focused for a moment; the app task is behind
                 return _done(f"  mCurrentFocus=null\n  mFocusedApp=ActivityRecord{{12 u0 {fg}/.Main t5}}\n")
             return _done(f"  mCurrentFocus=Window{{1a u0 {self.focus or f'{fg}/{fg}.Main'}}}\n")
+        if cmd == f"dumpsys package {self.pkg}":
+            return _done(self.package)
+        if cmd == f"pm path {self.pkg}":
+            return _done("".join(f"package:{p}\n" for p in self.apks))
+        if cmd.startswith("sha256sum "):
+            return _done(f"{self.sha}  {cmd.split()[1]}\n")
         if cmd.startswith("getprop"):
             return _done(b"")
         if cmd == "wm size":
