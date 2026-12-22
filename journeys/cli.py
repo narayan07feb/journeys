@@ -12,7 +12,7 @@ from pathlib import Path
 
 import yaml
 
-from .drivers import DRIVERS, TOOLS, availability
+from .drivers import DEVICE_DRIVERS, DRIVERS, TOOLS, availability
 from .drivers.base import Driver, DriverError
 from .heal import PromoteError
 from .pack import Pack, PackError
@@ -37,6 +37,11 @@ def make_driver(kind: str, pack: Pack, args, store: Store) -> Driver:
     if kind == "maestro":
         from .drivers.maestro import MaestroDriver
         return MaestroDriver()
+    if kind == "apksim":
+        if not getattr(args, "apk", None):
+            raise DriverError("the apksim driver needs --apk <the app's APK file>")
+        from .drivers.apksim import ApksimDriver
+        return ApksimDriver(Path(args.apk), store.root / "apksim")
     if kind == "appium":
         from .drivers.appium import AppiumDriver
         return AppiumDriver(allow_changes=pack.devices.get("allow_settings_changes", "emulator"))
@@ -162,7 +167,7 @@ def _stop(driver: Driver) -> None:
 
 def ask_driver(why: str) -> str:
     """The user's own answer: Journeys never assumes a driver (no default, not even from the project)."""
-    tools = " or ".join(d for d in DRIVERS if d != "fake")
+    tools = " or ".join(DEVICE_DRIVERS)
     question = f"Which tool does your team use to drive the device ({tools})? Journeys never picks one."
     if not sys.stdin.isatty():
         raise DriverError(f"{question} {why}: ask the team, then pass --driver <{'|'.join(DRIVERS)}>")
@@ -181,7 +186,7 @@ def _open(args, pack: Pack, journeys=()) -> tuple[Store, Driver]:
     args.driver = kind = args.driver or os.environ.get("JOURNEYS_DRIVER") or pack.driver or ask_driver(
         f"pack {pack.name} has no driver: in pack.yaml (add it there to stop this question)")
     check_driver(kind, journeys)
-    if kind != "fake" and not args.serial:
+    if kind not in ("fake", "apksim") and not args.serial:
         raise DriverError("pass --serial <adb serial>: Journeys never picks a device by itself")
     store = _store(args, pack)
     set_secrets(pack.variables().values())  # every command that writes to the store masks env values
@@ -703,6 +708,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--driver", choices=DRIVERS)
     s.add_argument("--serial", help="adb serial of the device")
     s.add_argument("--fake-app", help="fake app file (default <pack>/fake/app.yaml)")
+    s.add_argument("--apk", help="the APK file for the apksim driver (a simulator: never device proof)")
     s.add_argument("--no-heal", action="store_true", help="no detours and no explore taps (the journey's own steps still run)")
     s.add_argument("--draft", action="store_true", help="the target is a draft journey (drafts never run otherwise)")
     s.add_argument("--run-id", type=_run_id, help=argparse.SUPPRESS)  # set by the MCP server for detached runs

@@ -5,12 +5,11 @@ import re
 import time
 import xml.etree.ElementTree as ET
 
-from .drivers import DRIVERS
+from .drivers import DEVICE_DRIVERS, SIMULATORS
 from .results import Store, build_text, mask
 from .tracker import _journeys, _t
 
 DONE = ("passed", "failed", "unverified")
-TEAM_DRIVERS = tuple(d for d in DRIVERS if d != "fake")
 _SHA = re.compile("[0-9a-fA-F]{64}")
 _NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")  # XML 1.0 has no form for these
 
@@ -21,14 +20,17 @@ def _runs(store: Store, pack: str) -> list[dict]:
 
 
 def coverage(pack: str, names, store: Store) -> list[dict]:
-    """One row per journey of the pack, with its last finished result; a journey that never ran has none."""
-    last = {}
+    """One row per journey of the pack, with its last finished result; a journey that never ran has none. A
+    simulator's result has its own column: it never shows as the journey's last result."""
+    last, sim = {}, {}
     for r in _runs(store, pack):
+        into = sim if r.get("driver") in SIMULATORS else last
         for j in _journeys(r):
             when, name = _t(j.get("ended")) or _t(r.get("started")), j.get("name")  # runs on two devices overlap
-            if j.get("status") in DONE and isinstance(name, str) and when >= last.get(name, {"time": 0})["time"]:
-                last[name] = {"result": j["status"], "build": _xml(build_text(mask(j.get("build")))), "time": when}
-    return [{"journey": n, **last.get(n, {"result": "never run", "build": "", "time": 0.0})} for n in sorted(names)]
+            if j.get("status") in DONE and isinstance(name, str) and when >= into.get(name, {"time": 0})["time"]:
+                into[name] = {"result": j["status"], "build": _xml(build_text(mask(j.get("build")))), "time": when}
+    return [{"journey": n, **last.get(n, {"result": "never run", "build": "", "time": 0.0}),
+             "simulator": sim[n]["result"] if n in sim else "-"} for n in sorted(names)]
 
 
 def proven(pack: str, names, store: Store, not_covered: list | None) -> dict:
@@ -39,7 +41,7 @@ def proven(pack: str, names, store: Store, not_covered: list | None) -> dict:
     keep a hash of each journey, drop passes from before its last change."""
     seen, untimed = [], []
     for r in _runs(store, pack):
-        if r.get("driver") not in TEAM_DRIVERS:
+        if r.get("driver") not in DEVICE_DRIVERS:
             continue
         for j in _journeys(r):
             b, name = j.get("build"), j.get("name")
@@ -78,11 +80,11 @@ def proven_line(c: dict) -> str:
 
 
 def coverage_table(rows: list[dict]) -> str:
-    cells = [("JOURNEY", "LAST RESULT", "BUILD", "DATE")] + [
-        (r["journey"], r["result"], r["build"] or "-",
+    cells = [("JOURNEY", "LAST RESULT", "BUILD", "SIMULATOR", "DATE")] + [
+        (r["journey"], r["result"], r["build"] or "-", r.get("simulator", "-"),
          time.strftime("%Y-%m-%d %H:%M", time.localtime(r["time"])) if r["time"] else "-") for r in rows]
-    wide = [max(len(c[i]) for c in cells) for i in range(3)]
-    return "\n".join("  ".join([*(c[i].ljust(wide[i]) for i in range(3)), c[3]]) for c in cells)
+    wide = [max(len(c[i]) for c in cells) for i in range(4)]
+    return "\n".join("  ".join([*(c[i].ljust(wide[i]) for i in range(4)), c[4]]) for c in cells)
 
 
 def last_run(pack: str, store: Store) -> dict | None:

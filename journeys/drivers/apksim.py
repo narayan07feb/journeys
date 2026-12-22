@@ -1,0 +1,318 @@
+"""The apksim driver: the app's APK in the apksim simulator on this computer, headless, with no network and no adb.
+
+Its results are simulator results, never device proof (report.py keeps them in their own column). It runs a team's
+Maestro flow files with flowrun.py, which says UNSUPPORTED for what it cannot do. It starts its own instance, finds it
+by a unique owner name, and stops only that one.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import tempfile
+import time
+import uuid
+import zipfile
+from pathlib import Path
+
+from . import flowrun
+from .base import CommandResult, Driver, DriverError, Element, Screen, kind_of
+
+MEM_LOG = Path.home() / ".mac-guard" / "mem.tsv"  # the memory guard's readings: "<date> <time>\t<Ok|Warn|Critical>\t..."
+MEM_FRESH_S = 600
+MAX_INSTANCES = 2
+FIRST_FRAME_S = 120
+CRASH = re.compile(r"FATAL EXCEPTION|ANR in |\bexit \d+:")
+
+
+def apksim_state() -> Path:
+    """Where apksim keeps its running instances (as its ctl.py finds them): APKSIM_HOME, else the install's folder."""
+    if os.environ.get("APKSIM_HOME"):
+        return Path(os.environ["APKSIM_HOME"])
+    return Path.home() / "Library" / "Application Support" / "apksim"
+
+
+def instances(state: Path) -> list[dict]:
+    """Running instances: pid, port and the owner apksim wrote for each."""
+    out = []
+    for f in (state / "tmp").glob("*/control.port"):
+        try:
+            pid = int(f.parent.name)
+            os.kill(pid, 0)
+            info = dict(ln.split("=", 1) for ln in (f.parent / "launch.info").read_text().splitlines() if "=" in ln) \
+                if (f.parent / "launch.info").exists() else {}
+            out.append({"pid": pid, "port": int(f.read_text().strip()), "owner": info.get("owner", "")})
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def memory_ok(log: Path = MEM_LOG, now: float | None = None) -> str:
+    """"" when the memory guard's latest reading is Ok and fresh, else why not."""
+    try:
+        with open(log, "rb") as f:
+            f.seek(max(0, os.path.getsize(log) - 8192))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError as e:
+        return f"no memory reading ({e})"
+    for ln in reversed(lines):
+        parts = ln.split("\t")
+        if len(parts) > 1 and parts[1] in ("Ok", "Warn", "Critical"):
+            try:
+                age = (now or time.time()) - time.mktime(time.strptime(parts[0], "%Y-%m-%d %H:%M:%S"))
+            except ValueError:
+                return f"the memory reading's time cannot be read: {parts[0]!r}"
+            if age > MEM_FRESH_S:
+                return f"the latest memory reading is {age / 60:.0f} min old"
+            return "" if parts[1] == "Ok" else f"memory is {parts[1]}: {parts[2] if len(parts) > 2 else ''}".strip()
+    return "no memory reading in the guard's log"
+
+
+class Channel:
+    """The instance's control port: one command line, one answer line."""
+
+    def __init__(self, port: int, timeout: float = 60):
+        try:
+            self.sock = socket.create_connection(("127.0.0.1", port), timeout=10)
+        except OSError as e:
+            raise DriverError(f"apksim control port {port}: {e}") from None
+        self.sock.settimeout(timeout)
+        self.f = self.sock.makefile("rw", encoding="utf-8", newline="\n")
+
+    def __call__(self, cmd: str) -> str:
+        if "\n" in cmd or "\r" in cmd:
+            raise flowrun.ScreenError("a command for apksim is one line")
+        try:
+            self.f.write(cmd + "\n")
+            self.f.flush()
+            line = self.f.readline()
+        except OSError as e:
+            raise flowrun.ScreenError(f"apksim stopped answering: {e}") from None
+        if not line:
+            raise flowrun.ScreenError("apksim closed its control port (did the app stop?)")
+        line = line.rstrip("\n")
+        if line.startswith("error"):
+            raise flowrun.ScreenError(line)
+        return line
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+class ApksimScreen:
+    """flowrun's Screen over the control channel. shortcut: the command forms are the ones apksim's own scripts write
+    (A34); a form apksim refuses comes back as a ScreenError, so a wrong guess fails the flow, never passes it."""
+
+    def __init__(self, call):
+        self.call = call
+        self.size = (1080, 2400)
+
+    def nodes(self) -> list[flowrun.Node]:
+        tree = json.loads(self.call("ui tree"))
+        out: list[flowrun.Node] = []
+
+        def walk(n: dict, parent: int) -> None:
+            sem = n.get("semantics") or {}
+            b = n.get("bounds") or [0, 0, 0, 0]
+            hidden = n.get("visibility") not in (None, "visible") or n.get("placed") is False
+            checked = n.get("checked", sem.get("checked"))
+            me = len(out)
+            if not hidden:
+                out.append(flowrun.Node(
+                    text=str(n.get("text") or sem.get("text") or ""), desc=str(n.get("desc") or sem.get("desc") or ""),
+                    hint=str(n.get("hint") or ""), id=str(n.get("resId") or "").rsplit("/", 1)[-1] or str(sem.get("testTag") or ""),
+                    bounds=tuple(int(x) for x in b[:4]), clickable=bool(n.get("clickable") or sem.get("clickable")),
+                    enabled=n.get("enabled", sem.get("enabled", True)) is not False,
+                    checked=checked if isinstance(checked, bool) else None, parent=parent))
+            for k in n.get("children") or []:
+                walk(k, me if not hidden else parent)
+
+        for w in tree.get("windows") or []:
+            walk(w, -1)
+            if w.get("bounds"):
+                self.size = (int(w["bounds"][2]), int(w["bounds"][3]))
+        return out
+
+    def tap(self, x, y, long=False):
+        self.call(f"tap {x},{y} long" if long else f"tap {x} {y}")
+
+    def swipe(self, x1, y1, x2, y2, ms):
+        self.call(f"swipe {x1},{y1}>{x2},{y2} {ms}")
+
+    def type(self, text):
+        self.call("type " + text)
+
+    def key(self, name):
+        self.call("back" if name == "back" else "home" if name == "home" else "key " + name.upper().replace(" ", "_"))
+
+    def hide_keyboard(self):
+        raise flowrun.Unsupported("hideKeyboard: no apksim command for it is known yet")
+
+    def launch(self, app, stop, clear, arguments):
+        if clear or arguments:
+            raise flowrun.Unsupported("launchApp clearState or arguments: no apksim form for them is known yet (A36)")
+        self.call("restart")
+
+    def stop(self, app):
+        raise flowrun.Unsupported("stopApp: apksim's stop ends the instance, not only the app")
+
+    def shot(self, path):
+        self.call(f"shot {path}")
+
+
+class ApksimDriver(Driver):
+    log_delay_s = 1.0
+
+    def __init__(self, apk: Path, work: Path, timeout_s: int = 3600):
+        self.apk, self.work, self.timeout_s = Path(apk), Path(work), timeout_s
+        self.proc: subprocess.Popen | None = None
+        self.tmp: Path | None = None
+        self.log: Path | None = None
+        self.channel: Channel | None = None
+        self.screen: ApksimScreen | None = None
+        self.app = ""
+        self.owner = f"journeys-{uuid.uuid4().hex[:12]}"
+
+    # -- the instance
+
+    def start(self, app_id: str, serial: str | None = None) -> None:
+        if not self.apk.is_file():
+            raise DriverError(f"apksim: no APK at {self.apk}")
+        if why := memory_ok():
+            raise DriverError(f"apksim not started: {why}")
+        state = apksim_state()
+        if len(running := instances(state)) >= MAX_INSTANCES:
+            raise DriverError(f"apksim not started: {len(running)} instances run already (at most {MAX_INSTANCES})")
+        self.app = app_id
+        self.work.mkdir(parents=True, exist_ok=True)
+        self.tmp = Path(tempfile.mkdtemp(prefix="journeys-apksim-"))  # apksim's sandbox cannot read every folder
+        copy = self.tmp / f"{self.owner}.apk"
+        shutil.copyfile(self.apk, copy)
+        skip = []
+        with zipfile.ZipFile(copy) as z:  # shortcut: apksim 0.102.0 cannot load this 3D library; 3D is never tested
+            if any(n.endswith("libfilament-jni.so") for n in z.namelist()):
+                skip = ["--skip-library", "filament-jni"]
+        self.log = self.work / f"{self.owner}.log"
+        env = {**os.environ, "APKSIM_STANDBY": "0", "APKSIM_OWNER": self.owner}
+        cmd = ["apksim", "--headless", "--no-network", "--fresh", "--timeout", str(self.timeout_s), "--control", "auto",
+               "--jvm", "-Dapksim.audio=false", *skip, str(copy)]
+        with open(self.log, "wb") as out:
+            self.proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,
+                                         start_new_session=True)  # its own group: stop() ends this instance only
+        try:
+            port = self._wait_ready(state)
+            self.channel = Channel(port)
+            self.screen = ApksimScreen(self.channel)
+        except BaseException:
+            self.stop()
+            raise
+
+    def _wait_ready(self, state: Path) -> int:
+        end = time.monotonic() + FIRST_FRAME_S
+        while time.monotonic() < end:
+            if self.proc.poll() is not None:
+                raise DriverError(f"apksim stopped before the app's first frame: see {self.log}")
+            mine = [i for i in instances(state) if i["owner"] == self.owner]
+            if mine and "first-frame" in self.log.read_text(errors="replace"):
+                return mine[0]["port"]
+            time.sleep(1)
+        raise DriverError(f"apksim: no first frame in {FIRST_FRAME_S} s: see {self.log}")
+
+    def stop(self) -> None:
+        if self.channel:
+            self.channel.close()
+            self.channel = None
+        if self.proc and self.proc.poll() is None:
+            try:
+                os.killpg(self.proc.pid, signal.SIGTERM)
+                self.proc.wait(20)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        if self.tmp:
+            shutil.rmtree(self.tmp, ignore_errors=True)
+            self.tmp = None
+
+    def _screen(self) -> ApksimScreen:
+        if self.screen is None:
+            raise DriverError("apksim is not started")
+        return self.screen
+
+    # -- the Driver interface
+
+    def look(self) -> Screen:
+        try:
+            nodes = self._screen().nodes()
+        except (flowrun.ScreenError, ValueError) as e:
+            raise DriverError(f"apksim: the screen cannot be read: {e}") from None
+        els = [Element(f"e{i}", kind_of("", n.clickable, n.text or n.desc), n.text or n.desc, n.id)
+               for i, n in enumerate(nodes) if n.text or n.desc or n.clickable]
+        return Screen(els, header=f"apksim {self.app}")
+
+    def do(self, commands: list) -> CommandResult:
+        f = flowrun.Flow(self._screen(), self.app, {}, self.timeout_s)
+        try:
+            for c in commands:
+                f._one(c)
+        except flowrun.Unsupported as e:
+            return CommandResult(False, f"UNSUPPORTED: {e}")
+        except (flowrun.FlowFailed, flowrun.ScreenError) as e:
+            return CommandResult(False, str(e))
+        return CommandResult(True)
+
+    def run_flow(self, path: Path, env: dict[str, str], timeout_s: int, fill: dict[str, str] | None = None) -> CommandResult:
+        if fill:  # the fill points are measured on a phone; this screen is not that phone
+            return CommandResult(False, "UNSUPPORTED: fill values are device points, not points on the simulator")
+        r = flowrun.run(self._screen(), path, self.app, env, timeout_s, shots=self.work)
+        return CommandResult(r.ok, r.message)
+
+    def screenshot(self, path: Path) -> Path | None:
+        try:
+            self._screen().shot(path)
+            return path if path.exists() else None
+        except (flowrun.ScreenError, DriverError):
+            return None
+
+    def app_alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def foreground_app(self) -> str | None:
+        return self.app if self.app_alive() else None
+
+    def errors_mark(self) -> int:
+        return self.log.stat().st_size if self.log and self.log.exists() else 0
+
+    def app_errors(self, since, packages: set[str]) -> str:
+        if not self.log or not self.log.exists():
+            raise DriverError("apksim: no log to read crashes from")
+        with open(self.log, "rb") as f:
+            f.seek(since if isinstance(since, int) else 0)
+            text = f.read().decode("utf-8", "replace")
+        hits = [ln for ln in text.splitlines() if CRASH.search(ln)]
+        if not self.app_alive():
+            hits.append("the apksim instance stopped")
+        return "\n".join(hits)
+
+    def crash_log(self) -> str:
+        return self.app_errors(0, {self.app})
+
+    def build(self) -> dict:
+        """The APK file's own sha: a simulator run never counts as device proof (report.py), whatever its build."""
+        h = hashlib.sha256()
+        with open(self.apk, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                h.update(block)
+        return {"version_name": None, "version_code": None, "sha256": h.hexdigest()}
+
+    def is_emulator(self) -> bool:
+        return True

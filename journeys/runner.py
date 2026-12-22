@@ -27,8 +27,11 @@ class StepFailed(Exception):
 def check_driver(kind: str, journeys: list[Journey]) -> None:
     """Before anything starts: --driver may not be the driver validate checked."""
     for j in journeys:
-        if kind != "maestro" and any(s.kind == "flow" for s in j.steps):
-            raise DriverError(f"journey {j.name} has a flow step: it needs the maestro driver, not {kind}")
+        if kind not in ("maestro", "apksim") and any(s.kind == "flow" for s in j.steps):
+            raise DriverError(f"journey {j.name} has a flow step: it needs the maestro or apksim driver, not {kind}")
+        if kind == "apksim" and (j.after or any(s.kind in ("hook", "event") for s in j.steps)):
+            raise DriverError(f"journey {j.name} has a hook or event step: hooks reach a device (JOURNEYS_SERIAL), "
+                              f"and apksim has none")
 
 
 @dataclass
