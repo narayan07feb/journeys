@@ -297,6 +297,7 @@ def test_the_accessibility_nodes_count_only_in_the_form_seen_live():
                                         ("sound", "Sound", "", True, (0, 300, 1080, 400)), ("", "", "Icon", None, (10, 310, 100, 390))]
     assert apksim.a11y_items("") == []
     assert apksim.a11y_items(rec(0, "a.V", "", "ckfv", "0,1,2,3")) == [("", "", "", False, (0, 1, 2, 3))]
+    assert apksim.a11y_items(rec(9, "a.V", "hand-card", "cdv", "0,1,2,3")) == [("hand-card", "", "", None, (0, 1, 2, 3))]  # live
     for answer in (NODES[:-1], NODES + "x", rec(0, "a.V", "", "v", "0,1,2", "a"), rec("x", "a.V", "", "v", "0,1,2,3", "a"),
                    rec(0, "a.V", "", "v!", "0,1,2,3", "a"), rec(0, "a.V", "", "v", "0,1,2,3", "a\tb"),
                    rec(0, "a.V", "", "v", "0,1,2,3", "a")[:-2] + "\x1e", "error: no window", "[0,1,2,3] text=\"a\" ; ",

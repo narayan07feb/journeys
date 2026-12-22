@@ -116,7 +116,7 @@ SETTLE_TIMEOUT = r"error: not settled after \d+ ms(: a frame is wanted|: a messa
 # change, and a new snapshot (a moved rev) kept the old texts. The accessibility nodes (`nodes tree`) showed the screen.
 FRESH_S = 10.0  # how long a tree may take to agree with the accessibility nodes before the read fails
 LONG_PRESS_MS = 1200  # a still swipe this long opened a long-press menu live (22 Dec); apksim has no long-press command
-A11Y_FLAGS = re.compile(r"[vscfkK]*")  # the flag letters seen live (22 Dec); k checkable, K checked
+A11Y_FLAGS = re.compile(r"[vscdfkK]*")  # the flag letters seen live (22 Dec): k checkable, K checked, d on cards that cannot be played
 A11Y_CLASS = re.compile(r"[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+")
 A11Y_BOUNDS = re.compile(r"(-?\d+),(-?\d+),(-?\d+),(-?\d+)")
 
@@ -165,10 +165,14 @@ class ApksimScreen:
         end = time.monotonic() + FRESH_S
         while True:
             out, items = self._tree()
-            if a11y_items(self.call("nodes tree")) == items:
+            seen = a11y_items(self.call("nodes tree"))
+            if seen == items:
                 return out
             if time.monotonic() > end:
-                raise flowrun.ScreenError(f"ui tree: it does not agree with the screen's accessibility nodes in {FRESH_S:.0f} s")
+                why = "the accessibility nodes are not in a known form" if seen is None else next(
+                    (f"node {i}: tree {t!r}, screen {a!r}" for i, (t, a) in enumerate(zip(items, seen)) if t != a),
+                    f"{len(items)} nodes in the tree, {len(seen)} on the screen")
+                raise flowrun.ScreenError(f"ui tree: it does not agree with the screen's accessibility nodes in {FRESH_S:.0f} s ({why})")
             time.sleep(0.3)
 
     def _tree(self) -> tuple[list[flowrun.Node], list]:
