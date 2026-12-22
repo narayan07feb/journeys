@@ -37,6 +37,8 @@ events:
   check: [hooks/check_event.sh]     # prints {"fired": true} when the event was seen
 build:   [[./gradlew, assembleDebug]]
 install: [[adb, -s, "{serial}", install, -r, app/build/outputs/apk/debug/app-debug.apk]]
+not_covered:                 # features no journey covers, one line each: `journeys results` counts them in all features
+  - "Ads: a real ad needs the network"
 devices:
   allow_settings_changes: emulator  # devices Journeys may change: emulator, any, or a list of serials.
                                     # --dka sets "don't keep activities" over adb (maestro, speedrun, appium).
@@ -205,7 +207,12 @@ that very file (same SHA-256). It runs every other step, and installs when it ca
 Each result also has the app's `build`, read at the journey's start: `version_name`, `version_code` and the `sha256` of the
 installed APK. A part that cannot be read is null (the sha of an app in split APKs always is); it never fails a journey.
 
-`journeys results` lists every journey of the pack with its last finished result, the build and the date. `journeys results
+`journeys results` lists every journey of the pack with its last finished result, the build and the date. Its last line
+is what is proven: the journeys that passed on a device on the newest build, of all features (the journeys plus the
+`not_covered` list). Only maestro, speedrun or appium runs count, never the fake driver, and only on the build with the
+newest result, told by its SHA-256: a build with no sha (an app in split APKs) never counts, and once a newer build has a
+result the older passes stop counting. One journey counts as one feature, and a journey edited after its pass still
+counts. Without a `not_covered` key the share of all features is not told. `journeys results
 --junit FILE` writes the newest run (not a tap-all) for CI: `failed` is a failure, `unverified` or never finished an error.
 
 ### A team's Maestro flow as it is

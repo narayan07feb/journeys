@@ -334,11 +334,12 @@ def cmd_history(args) -> int:
 
 
 def cmd_results(args) -> int:
-    from .report import coverage, coverage_table, junit, last_run
+    from .report import coverage, coverage_table, junit, last_run, proven, proven_line
     pack = _load(args)
     store = _store(args, pack)
     if not args.junit:
         print(coverage_table(coverage(pack.name, pack.journeys, store)))
+        print(proven_line(proven(pack.name, pack.journeys, store, pack.not_covered)))
         return 0
     run = last_run(pack.name, store)
     if run is None:

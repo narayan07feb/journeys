@@ -7,7 +7,7 @@ from journeys.cli import main
 from journeys.drivers.base import DriverError
 from journeys.drivers.fake import FakeDriver
 from journeys.pack import Pack
-from journeys.report import coverage, junit, last_run
+from journeys.report import coverage, junit, last_run, proven, proven_line
 from journeys.results import Store, mask, set_secrets
 from journeys.runner import Runner
 from phone_sim import Phone, hooked
@@ -55,7 +55,9 @@ def test_a_run_then_its_table_and_junit_file(pack_dir, tmp_path, capsys):
     assert _cli(pack_dir, tmp_path, "results") == 0
     table = capsys.readouterr().out.splitlines()
     assert table[0].split() == ["JOURNEY", "LAST", "RESULT", "BUILD", "DATE"]
+    *table, last = table
     assert len(table) == 1 + len(Pack.load(pack_dir).journeys) and any("never run" in ln for ln in table)
+    assert last.startswith("proven: 0 of ") and "on no device build yet" in last  # a fake pass proves nothing
     (row,) = [ln for ln in table if ln.startswith(f"{name} ")]
     assert run["journeys"][0]["status"] in row and "fake" in row
     assert _cli(pack_dir, tmp_path, "results", "--junit", str(out)) == 0
@@ -183,3 +185,35 @@ def test_a_part_of_the_build_that_cannot_be_read_leaves_the_rest(tmp_path, monke
     monkeypatch.setattr(d, "_adb", slow)
     for error in (DriverError("timed out"), ValueError("embedded null byte")):
         assert d.build() == {"version_name": "1.2 beta", "version_code": 34, "sha256": None}
+
+
+def test_proven_counts_only_device_passes_on_the_newest_build(tmp_path):
+    store = Store(tmp_path)
+    old, new = ({"version_name": v, "version_code": c, "sha256": h} for v, c, h in (("1.0", 1, SHA), ("2.0", 2, "cd" * 32)))
+    _run(store, {"name": "a", "status": "passed", "build": old}, {"name": "b", "status": "passed", "build": old},
+         driver="maestro", started=1000)
+    _run(store, {"name": "a", "status": "passed", "build": FAKE}, {"name": "f", "status": "passed", "build": new},
+         driver="fake", started=1500)  # a fake run proves nothing, also with a sha
+    assert proven("p", ["a", "b", "c"], store, ["x"]) == {"passed": 2, "journeys": 3, "not_covered": 1, "build": "1.0 (1) abababababab"}
+    _run(store, {"name": "c", "status": "failed", "build": new}, driver="appium", started=2000)
+    assert proven("p", ["a", "b", "c"], store, ["x"])["passed"] == 0  # a newer build: the old passes stop counting
+    _run(store, {"name": "a", "status": "passed", "build": new}, {"name": "b", "status": "passed", "build": new},
+         driver="maestro", started=3000)
+    _run(store, {"name": "b", "status": "failed", "build": new}, driver="maestro", started=4000)  # the last result counts
+    _run(store, {"name": "c", "status": "passed", "build": {**new, "sha256": None}}, driver="maestro", started=5000)
+    _run(store, {"name": "c", "status": "passed", "build": new}, started=5000)  # no driver named: not counted
+    c = proven("p", ["a", "b", "c"], store, ["x", "y"])
+    assert c == {"passed": 1, "journeys": 3, "not_covered": 2, "build": "2.0 (2) cdcdcdcdcdcd"}
+    assert proven_line(c) == "proven: 1 of 5 features (20 %) passed on a device on build 2.0 (2) cdcdcdcdcdcd; 3 have a journey, 2 none (not_covered)"
+    assert "share of all features is unknown" in proven_line(proven("p", ["a"], store, None))  # no list is not 100 %
+
+
+@pytest.mark.parametrize("value, error", [(None, False), ([], False), (["Ads"], False), ("Ads", True), ([""], True), ([3], True)])
+def test_not_covered_in_pack_yaml(tmp_path, value, error):
+    import yaml
+    (tmp_path / "journeys").mkdir()
+    raw = {"name": "p", "app": "com.example.app", **({} if value is None else {"not_covered": value})}
+    (tmp_path / "pack.yaml").write_text(yaml.safe_dump(raw))
+    pack = Pack.load(tmp_path)
+    assert any("not_covered" in e for e in pack.errors) == error
+    assert pack.not_covered == (None if value is None else [x for x in value if isinstance(x, str) and x.strip()] if isinstance(value, list) else [])

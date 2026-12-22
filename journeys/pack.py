@@ -127,6 +127,7 @@ class Pack:
     project: Path | None = None   # the app's project folder, for framework detection
     app_packages: list[str] = field(default_factory=list)  # other packages the app's screens run in
     sync: dict = field(default_factory=dict)  # two-way sync with the team's flow files (journeys/sync.py)
+    not_covered: list[str] | None = None  # features no journey covers, for the coverage number; None: not listed
     tap_allowed: bool = True
     deny: list[Rule] = field(default_factory=lambda: list(DEFAULT_DENY))
     map: AppMap = field(default_factory=AppMap)
@@ -185,6 +186,11 @@ class Pack:
             errors.append(f"{pf}: devices.allow_settings_changes is emulator, any or a list of serials, not {rule!r}")
         if p.devices.get("animations", "normal") not in ("off", "fast", "normal", "default"):
             errors.append(f"{pf}: devices.animations is off, fast, normal or default, not {p.devices['animations']!r}")
+        if "not_covered" in raw:  # missing is not empty: without the list no share of the features can be told
+            p.not_covered = shaped("not_covered", list, "a list of features no journey covers, one line each")
+            if not all(isinstance(x, str) and x.strip() for x in p.not_covered):
+                errors.append(f"{pf}: not_covered is a list of features, one line of text each (quote it)")
+                p.not_covered = [x for x in p.not_covered if isinstance(x, str) and x.strip()]
         p.app_packages = shaped("app_packages", list, "a list of package names")
         if not all(isinstance(x, str) and _PACKAGE.fullmatch(x) for x in p.app_packages):
             errors.append(f"{pf}: app_packages is a list of package names like com.example.app.web, "
