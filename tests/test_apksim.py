@@ -418,5 +418,30 @@ def test_the_window_and_display_size_must_agree_too(monkeypatch):
     s, _ = screen_of()
     s.nodes()
     s.call = lambda c, _t=json.dumps({**TREE, "display": {"width": 500, "height": 2340}}): _t if c == "ui tree" else NODES
-    with pytest.raises(flowrun.ScreenError, match="display changed"):
+    with pytest.raises(flowrun.ScreenError, match="the display changed"):
         s.nodes()
+
+
+def test_only_the_accessibility_tree_says_what_is_visible_and_settle_errors_never_pass(monkeypatch):
+    """Review r4: an id-only node with no v flag passed assertVisible; the first display was trusted without a window
+    that fills it; an error that reads like success passed settle."""
+    monkeypatch.setattr(apksim, "FRESH_S", 0.1, raising=False)
+    go = {"id": "g", "type": "view", "resId": "go", "bounds": [10, 10, 80, 30]}
+    tree = {**TREE, "windows": [{**TREE["windows"][0], "children": [go]}]}
+    root = rec(0, "a.F", "", "v", "0,0,1080,2340")
+    assert [n.id for n in screen_of(tree=tree, nodes=root + rec(1, "a.V", "go", "v", "10,10,80,30"))[0].nodes()
+            if n.id and n.bounds[2] > n.bounds[0]] == ["go"]
+    assert [n.id for n in screen_of(tree=tree, nodes=root + rec(1, "a.V", "go", "", "10,10,80,30"))[0].nodes()
+            if n.id and n.bounds[2] > n.bounds[0]] == []
+    small = {**TREE, "display": {"width": 50, "height": 100},
+             "windows": [{"id": "w", "accessible": True, "bounds": [0, 0, 100, 100], "children": [
+                 {"id": "g", "type": "view", "text": "Go", "bounds": [60, 10, 80, 30]}]}]}
+    with pytest.raises(flowrun.ScreenError, match="no window fills the display"):
+        screen_of(tree=small, nodes=rec(0, "a.F", "", "v", "0,0,100,100") + rec(1, "a.V", "", "v", "60,10,80,30", "Go"))[0].nodes()
+    s, _ = screen_of()
+
+    def raising(cmd):
+        raise flowrun.ScreenError("settled in 1 ms")
+    s.call = raising
+    with pytest.raises(flowrun.ScreenError, match="unexpected answer"):
+        s.settle()

@@ -6,6 +6,7 @@ by a unique owner name, and stops only that one.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -123,11 +124,11 @@ ROOT = "\x00window"  # the item of a window's own bounds, on both sides
 A11Y_BOUNDS = re.compile(r"(-?\d+),(-?\d+),(-?\d+),(-?\d+)")
 
 
-def a11y_items(answer: str) -> list | None:
+def a11y_items(answer: str, unseen: list | None = None) -> list | None:
     """The `nodes tree` answer as (id, text, desc, checked, bounds), one per node that has any of them, in order; None
     when it is not in the form seen live on 0.102.0 (22 Dec): records "depth TAB class TAB id TAB flags TAB x1,y1,x2,y2
     TAB text TAB desc TAB", each ended by 0x1E. shortcut: a value with a tab or 0x1E in it breaks the form, so that
-    screen never agrees and its read fails."""
+    screen never agrees and its read fails. `unseen` gets the positions of items whose node has no v flag."""
     if not answer.endswith("\x1e"):  # a screen always has a root node: an empty answer is no evidence
         return None
     items = []
@@ -143,6 +144,8 @@ def a11y_items(answer: str) -> list | None:
             items.append((ROOT, "", "", None, b))
         item = (f[2], f[5], f[6], ("K" in f[3]) if "k" in f[3] else None)
         if item != ("", "", "", None):
+            if "v" not in f[3] and unseen is not None:
+                unseen.append(len(items))
             items.append(item + (b,))
     return items
 
@@ -172,18 +175,27 @@ class ApksimScreen:
         could pass a check on a screen that is gone. A tree that does not agree in FRESH_S fails the read."""
         end = time.monotonic() + FRESH_S
         while True:
-            out, items = self._tree()
-            seen = a11y_items(self.call("nodes tree"))
-            if seen == items:
+            out, items, where, size = self._tree()
+            unseen: list = []
+            seen = a11y_items(self.call("nodes tree"), unseen)
+            # review r3/r4: the accessibility nodes give no display size. The first one is trusted only when a whole
+            # window fills it (the app's first screen, seen live); after that it may not change.
+            sized = size == self.display if self.display else (ROOT, "", "", None, (0, 0) + size) in items
+            if seen == items and sized:
+                self.size = self.display = size
+                for i in unseen:  # a node the accessibility tree does not call visible (a card in flight, live)
+                    out[where[i]] = dataclasses.replace(out[where[i]], bounds=(0, 0, 0, 0))
                 return out
             if time.monotonic() > end:
-                why = "the accessibility nodes are not in a known form" if seen is None else next(
+                why = "the accessibility nodes are not in a known form" if seen is None else (
+                    f"the display changed from {self.display[0]}x{self.display[1]} to {size[0]}x{size[1]}" if self.display
+                    else f"no window fills the display of {size[0]}x{size[1]}") if seen == items else next(
                     (f"node {i}: tree {t!r}, screen {a!r}" for i, (t, a) in enumerate(zip(items, seen)) if t != a),
                     f"{len(items)} nodes in the tree, {len(seen)} on the screen")
                 raise flowrun.ScreenError(f"ui tree: it does not agree with the screen's accessibility nodes in {FRESH_S:.0f} s ({why})")
             time.sleep(0.3)
 
-    def _tree(self) -> tuple[list[flowrun.Node], list]:
+    def _tree(self) -> tuple[list[flowrun.Node], list, list, tuple[int, int]]:
         try:
             tree = json.loads(self.call("ui tree"))
         except ValueError:
@@ -192,6 +204,7 @@ class ApksimScreen:
             raise flowrun.ScreenError("ui tree: no window")  # no window is no screen, never an empty one
         out: list[flowrun.Node] = []
         items: list = []
+        where: list = []  # the index in out of each item
 
         def walk(n: dict, parent: int) -> None:
             sem = n.get("semantics") or {}
@@ -212,6 +225,7 @@ class ApksimScreen:
                         str(n.get("desc") or sem.get("desc") or ""), out[-1].checked)
                 if item != ("", "", "", None):
                     items.append(item + (out[-1].bounds,))
+                    where.append(me)
             for k in n.get("children") or []:
                 walk(k, me if not hidden else parent)
 
@@ -222,21 +236,18 @@ class ApksimScreen:
             raise flowrun.ScreenError("ui tree: no display size") from None
         if min(size) <= 0:
             raise flowrun.ScreenError(f"ui tree: a display of {size[0]}x{size[1]}")
-        # review r3: the accessibility nodes have no display size, so it must stay the first tree's for the whole run
-        if self.display and size != self.display:
-            raise flowrun.ScreenError(f"ui tree: the display changed from {self.display[0]}x{self.display[1]} to {size[0]}x{size[1]}")
-        self.size = self.display = size
         # only the windows the accessibility nodes come from: one behind a dialog kept old texts live
         for w in tree["windows"]:
             if w.get("accessible") is True:
                 b = w.get("bounds")
                 items.append((ROOT, "", "", None, tuple(int(x) for x in b[:4]) if isinstance(b, list) else None))
+                where.append(None)
                 walk(w, -1)
-        w, h = self.size
+        w, h = size
         if not any(n.bounds[2] > max(n.bounds[0], 0) and n.bounds[3] > max(n.bounds[1], 0) and n.bounds[0] < w
                    and n.bounds[1] < h for n in out):  # a real screen has a root on the display
             raise flowrun.ScreenError("ui tree: no element on the display")
-        return out, items
+        return out, items, where, size
 
     def tap(self, x, y, long=False):
         self.ok(f"swipe {x} {y} {x} {y} {LONG_PRESS_MS}" if long else f"tap {x} {y}")
@@ -251,9 +262,11 @@ class ApksimScreen:
         whole, with a reason seen live on 0.102.0 (22 Dec) is forgiven: any other answer fails."""
         try:
             line = self.call("settle 3000 300")
+            ok = re.fullmatch(r"settled in \d+ ms", line) or re.fullmatch(SETTLE_TIMEOUT, line)
         except flowrun.ScreenError as e:
             line = str(e)  # the Channel raises on an "error: ..." line, whole
-        if not (re.fullmatch(r"settled in \d+ ms", line) or re.fullmatch(SETTLE_TIMEOUT, line)):
+            ok = re.fullmatch(SETTLE_TIMEOUT, line)
+        if not ok:
             raise flowrun.ScreenError(f"settle: unexpected answer {line[:120]!r}")
 
     def type(self, text):
