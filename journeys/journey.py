@@ -102,8 +102,10 @@ def load_journeys(path: Path) -> tuple[list[Journey], list[str]]:
             errors.append(f"{yamlio.where(path, item)}: journey {item['name']} has no steps")
             ok = False
         if ok:
-            # a team's flow launches the app itself; an asked-for clear_state still needs the launch
-            launch = bool(start.get("clear_state")) or not steps or any(s.kind != "flow" for s in steps)
+            # a team's flow launches the app itself, also after hooks that set up the phone (a new install); an
+            # asked-for clear_state still needs the launch
+            launch = bool(start.get("clear_state")) or not any(s.kind == "flow" for s in steps) \
+                or any(s.kind not in ("flow", "hook") for s in steps)
             lost = item.get("left_out") or []
             out.append(Journey(
                 str(item["name"]), path, steps, [str(t) for t in tags],

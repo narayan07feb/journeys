@@ -221,8 +221,10 @@ steps:
 `flow` runs the file with `maestro test` where it is, so its runFlow files, scripts and launch arguments work. It
 needs `driver: maestro`. Put a secret in the pack's `env:` and pass it as `${NAME}`: only those are masked everywhere.
 `env` values reach Maestro with `-e` (they show in this computer's process list while
-the flow runs). `timeout_s` is 600 when not given. A journey with only flow steps does not launch the app first
-(`start: restart` or `start: clean` does). Journeys does not heal inside a flow, and cannot export or sync such a journey.
+the flow runs). `timeout_s` is 600 when not given. A journey with only flow steps, or flow and hook steps, does not
+launch the app first (`start: restart` or `start: clean` does). So a hook can set up the phone before the flow, for
+example a new install: it gets the device as `JOURNEYS_SERIAL` and the app as `JOURNEYS_APP`, and has 300 s. The
+journey's `build` is read before its steps, so after such a hook it names the build that was there before. Journeys does not heal inside a flow, and cannot export or sync such a journey.
 
 Maestro reads some values while it parses the file, before `-e` values are known: a swipe's `start` and `end` in
 pixels, and a launch argument (from `-e` it is always text, never a number). For those, use `fill`: each line of
