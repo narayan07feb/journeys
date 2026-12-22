@@ -79,7 +79,7 @@ def test_commands_and_what_is_not_known_yet():
         with pytest.raises(flowrun.Unsupported):
             call()
     s.launch("a", True, False, {})
-    assert sent[-1] == "restart"
+    assert sent[-2:] == ["restart", "settle 3000 300"]
     for call in (lambda: s.launch("com.other", True, False, {}), lambda: s.launch("a", False, False, {})):
         with pytest.raises(flowrun.Unsupported):
             call()

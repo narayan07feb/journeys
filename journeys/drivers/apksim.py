@@ -193,6 +193,7 @@ class ApksimScreen:
         if not stop:
             raise flowrun.Unsupported("launchApp stopApp: false: apksim can only restart the app")
         self.ok("restart", "restarted", "ok")
+        self.settle()  # the old screen can answer for a moment after a restart
 
     def stop(self, app):
         raise flowrun.Unsupported("stopApp: apksim's stop ends the instance, not only the app")
