@@ -252,6 +252,15 @@ in its failure, even when every step passed. When the log cannot be read, or no 
 a journey whose steps passed is `unverified`: not a pass, and the run exits 1. For a journey whose steps passed,
 the check comes after its `after:` hooks, so a crash during those counts too. After a failed step it checks before and after the hooks.
 
+A helper process the app starts under another package's name (a WebView renderer) writes no crash record of its
+own. Journeys learns its name from the events log's `am_proc_start` record (the one that names the app), and a
+crash log line that names it (`Process: <helper>,` or `>>> <helper> <<<`) is the app's crash, with the lines of
+that process at that time. Not seen: a helper that started before the events log's oldest line, a start record the
+log cut, and a helper crash whose lines the phone dropped from the crash log.
+When the phone has dropped an app process's lines from the crash log after an `am_crash` or `am_anr`, the stack comes from the
+phone's dropbox (`dumpsys dropbox --print`, read-only): only an entry with that process id and process name,
+written since the journey started.
+
 ## Sets
 
 ```yaml
