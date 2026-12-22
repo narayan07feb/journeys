@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -99,6 +100,30 @@ def flow_text(app: str, commands: list) -> str:
     return f"appId: {app}\n---\n" + dump(keep_scripts([to_maestro(c) for c in commands]))
 
 
+# A flow step's fill value: a whole number or a point "x,y" in pixels. Nothing else: no line break or ${ can reach
+# the file, and these are the two shapes Maestro reads while it parses a flow, before -e values are known.
+FILL = r"\d+|\d+, ?\d+"
+
+
+def filled(path: Path, fill: dict[str, str]) -> Path:
+    """A copy of the flow with each ${NAME} of fill written in, next to the file so its runFlow and runScript paths
+    still work. Hidden (sync skips dot files), only for this user, and the caller deletes it."""
+    if bad := [k for k, v in fill.items() if not re.fullmatch(FILL, v)]:  # names only: a value may be a secret
+        raise DriverError(f"flow fill {', '.join(bad)}: a whole number or a point x,y in pixels, nothing else")
+    try:
+        text = re.sub(r"(?<!\\)\$\{(\w+)\}", lambda m: fill.get(m[1], m[0]), path.read_text(encoding="utf-8"))
+        fd, name = tempfile.mkstemp(prefix=f".{path.stem}.journeys-", suffix=path.suffix, dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+        except OSError:
+            Path(name).unlink(missing_ok=True)
+            raise
+    except OSError as e:
+        raise DriverError(f"flow {path.name}: cannot write its filled copy next to it ({e.strerror})") from None
+    return Path(name)
+
+
 class MaestroDriver(AdbDriver):
     def __init__(self, binary: str | None = None, timeout_s: int = 180):
         self.bin = binary or shutil.which("maestro")
@@ -138,10 +163,16 @@ class MaestroDriver(AdbDriver):
         finally:
             Path(f.name).unlink(missing_ok=True)
 
-    def run_flow(self, path: Path, env: dict[str, str], timeout_s: int) -> CommandResult:
-        """The file runs where it is: its runFlow and runScript paths start at its own folder."""
+    def run_flow(self, path: Path, env: dict[str, str], timeout_s: int, fill: dict[str, str] | None = None) -> CommandResult:
+        """The file runs where it is: its runFlow and runScript paths start at its own folder. fill values are written
+        into a copy of it first (see filled); env values reach Maestro with -e."""
         given = [x for k, v in env.items() for x in ("-e", f"{k}={v}")]
-        return self._result(self._run("test", *given, str(path), timeout=timeout_s), env.values())
+        run = filled(path, fill) if fill else path
+        try:
+            return self._result(self._run("test", *given, str(run), timeout=timeout_s), [*env.values(), *(fill or {}).values()])
+        finally:
+            if run != path:
+                run.unlink(missing_ok=True)
 
     @staticmethod
     def _result(p: subprocess.CompletedProcess, hide=()) -> CommandResult:

@@ -279,7 +279,8 @@ class Runner:
             self._event(arg)
         elif step.kind == "flow":
             a = {"path": arg} if isinstance(arg, str) else arg
-            res = self.driver.run_flow(self.pack.root / a["path"], a.get("env", {}), a.get("timeout_s", FLOW_TIMEOUT_S))
+            res = self.driver.run_flow(self.pack.root / a["path"], a.get("env", {}), a.get("timeout_s", FLOW_TIMEOUT_S),
+                                      a.get("fill"))
             if not res.ok:
                 raise StepFailed(res.message or "the flow failed")
         return None

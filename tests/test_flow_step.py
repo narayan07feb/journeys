@@ -2,6 +2,8 @@
 import json
 import subprocess
 
+from pathlib import Path
+
 import pytest
 import yaml
 
@@ -83,6 +85,49 @@ def test_a_flow_that_takes_too_long_fails_without_its_env_in_the_message(flows, 
     assert out.status == "failed" and "no result in 1 s" in out.message and "PIN" not in out.message
 
 
+FILLED = "appId: {app}\n---\n- swipe:\n    start: ${{P}}\n    end: \\${{P}}\n- launchApp:\n    arguments:\n      n: ${{N}}\n" \
+         "- evalScript: ${{output.x = ${{Q}} + 1}}\n- inputText: ${{Q}}\n"
+
+
+def fill_flow(flows, tmp_path, monkeypatch, script, fill, variables=None):
+    """A flow with fill names, run by a stand-in maestro that keeps its arguments and the file it was given."""
+    (flows / "team" / "fill.yaml").write_text(FILLED.format(app=APP))
+    pack = journey(flows, {"flow": {"path": "team/fill.yaml", "env": {"Q": "a b"}, "fill": fill}})
+    assert pack.errors == []
+    d, _ = maestro(tmp_path, monkeypatch, f'case "$*" in *hierarchy*) echo "{{}}"; exit;; esac; '
+                                          f'for a in "$@"; do echo "$a"; done > {tmp_path}/args; '
+                                          f'for a in "$@"; do f="$a"; done; cp "$f" {tmp_path}/seen; ls -a {flows}/team '
+                                          f'> {tmp_path}/ls; {script}')
+    out, _, _ = run(pack, d, tmp_path, variables=variables or {})
+    return out
+
+
+def test_fill_writes_numbers_and_points_into_a_copy_next_to_the_flow(flows, tmp_path, monkeypatch):
+    out = fill_flow(flows, tmp_path, monkeypatch, "", {"P": "10, 20", "N": "${DEMO_SEARCH}"}, {"DEMO_SEARCH": "7"})
+    assert out.status == "passed", out.message
+    assert (tmp_path / "seen").read_text() == FILLED.format(app=APP).replace("start: ${P}", "start: 10, 20").replace(
+        "n: ${N}", "n: 7")  # \${P}, the script and ${Q} (an env name) stay as written
+    args = (tmp_path / "args").read_text().splitlines()
+    copy = Path(args[-1])
+    assert args[:-1] == ["--device", "S1", "test", "-e", "Q=a b"] and copy.parent == flows / "team"
+    assert copy.name.startswith(".fill.journeys-") and copy.name in (tmp_path / "ls").read_text()
+    assert sorted(x.name for x in (flows / "team").iterdir()) == ["buy.yaml", "fill.yaml"]  # the copy is gone
+
+
+@pytest.mark.parametrize("script, says", [('echo "no 10, 20 here"; exit 1', "no •••"), ("exec sleep 30", "no result in")])
+def test_a_failed_or_slow_filled_flow_leaves_no_copy_and_hides_the_values(flows, tmp_path, monkeypatch, script, says):
+    monkeypatch.setattr("journeys.runner.FLOW_TIMEOUT_S", 1)
+    out = fill_flow(flows, tmp_path, monkeypatch, script, {"P": "10, 20", "N": "3"})
+    assert out.status == "failed" and says in out.message and "10, 20" not in out.message
+    assert sorted(x.name for x in (flows / "team").iterdir()) == ["buy.yaml", "fill.yaml"]
+
+
+def test_a_fill_value_from_the_environment_is_checked_at_run_time(flows, tmp_path, monkeypatch):
+    out = fill_flow(flows, tmp_path, monkeypatch, "", {"P": "1, 2", "N": "${DEMO_SEARCH}"}, {"DEMO_SEARCH": "7\n- x"})
+    assert out.status == "failed" and "fill N: a whole number" in out.message and "- x" not in out.message
+    assert not (tmp_path / "args").exists()  # maestro never ran the flow
+
+
 @pytest.mark.parametrize("arg, error", [
     ("team/none.yaml", "is not a file"), ("team", "is not a file"), (5, "flow is a path"),
     ({"timeout_s": 5}, "flow is a path"), ({"path": "team/buy.yaml", "retries": 1}, "flow is a path"),
@@ -92,10 +137,17 @@ def test_a_flow_that_takes_too_long_fails_without_its_env_in_the_message(flows, 
     ({"path": "team/buy.yaml", "env": None}, "flow env is"),
     ({"path": "team/buy.yaml", "env": {"A": "${NOPE}"}}, "${NOPE} is not declared"),
     ("team/other.yaml", "is for com.other"), ("team/bad.yaml", "cannot be read"),
+    ({"path": "team/fill.yaml", "fill": {"A": "x"}}, "flow fill is"), ({"path": "team/fill.yaml", "fill": {"A": 5}}, "flow fill is"),
+    ({"path": "team/fill.yaml", "fill": {"A": "1\n2"}}, "flow fill is"), ({"path": "team/fill.yaml", "fill": ["A"]}, "flow fill is"),
+    ({"path": "team/fill.yaml", "fill": {"A": "1,2,3"}}, "flow fill is"), ({"path": "team/fill.yaml", "fill": {"A": "5%,5%"}}, "flow fill is"),
+    ({"path": "team/fill.yaml", "fill": {"A": "${NOPE}"}}, "${NOPE} is not declared"),
+    ({"path": "team/fill.yaml", "env": {"A": "1"}, "fill": {"A": "1"}}, "A is in env and in fill"),
+    ({"path": "team/buy.yaml", "fill": {"A": "1"}}, "has no ${NAME} for fill A"),
 ])
 def test_validate_checks_a_flow_step(flows, arg, error):
     (flows / "team" / "other.yaml").write_text("appId: com.other\n---\n- back\n")
     (flows / "team" / "bad.yaml").write_text("appId: [\n---\n- back\n")
+    (flows / "team" / "fill.yaml").write_text(f"appId: {APP}\n---\n- swipe:\n    start: ${{A}}\n")
     (e,) = journey(flows, {"flow": arg}).errors
     assert error in e and "buy.yaml:" in e
 
@@ -339,7 +391,8 @@ def test_a_crash_in_a_failed_journeys_hook_is_added_to_its_failure(pack_dir, tmp
 def test_validate_never_prints_a_flows_values(flows):
     (flows / "team" / "bad.yaml").write_text("appId: private-token [\n  : x: y\n")
     for arg in ({"path": "team/buy.yaml", "env": {"T": "private-token", "N": 3}},
-                {"path": "team/buy.yaml", "x": 1, "env": {"T": "private-token"}}, "team/bad.yaml"):
+                {"path": "team/buy.yaml", "x": 1, "env": {"T": "private-token"}}, "team/bad.yaml",
+                {"path": "team/buy.yaml", "fill": {"T": "private-token"}}):
         errors = journey(flows, {"flow": arg}).errors
         assert errors and "private-token" not in "".join(errors)
 
