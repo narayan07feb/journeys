@@ -149,9 +149,13 @@ class ApksimScreen:
             for k in n.get("children") or []:
                 walk(k, me if not hidden else parent)
 
-        disp = tree.get("display") or {}
-        if disp.get("width") and disp.get("height"):
+        disp = tree.get("display")
+        try:
             self.size = (int(disp["width"]), int(disp["height"]))
+        except (TypeError, KeyError, ValueError):
+            raise flowrun.ScreenError("ui tree: no display size") from None
+        if min(self.size) <= 0:
+            raise flowrun.ScreenError(f"ui tree: a display of {self.size[0]}x{self.size[1]}")
         for w in tree.get("windows") or []:
             walk(w, -1)
         w, h = self.size
@@ -192,7 +196,7 @@ class ApksimScreen:
     def launch(self, app, stop, clear, arguments):
         if clear or arguments:
             raise flowrun.Unsupported("launchApp clearState or arguments: no apksim form for them is known yet (A36)")
-        if self.app and app != self.app:
+        if not self.app or app != self.app:
             raise flowrun.Unsupported(f"launchApp {app}: the simulator runs only {self.app}")
         if not stop:
             raise flowrun.Unsupported("launchApp stopApp: false: apksim can only restart the app")

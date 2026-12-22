@@ -81,7 +81,9 @@ def test_commands_and_what_is_not_known_yet():
             call()
     s.launch("a", True, False, {})
     assert sent[-3:] == ["restart", "settle 3000 300", "ui tree"]  # a restart must end on a real window
-    for call in (lambda: s.launch("com.other", True, False, {}), lambda: s.launch("a", False, False, {})):
+    unset = ApksimScreen(lambda c: "ok")
+    for call in (lambda: s.launch("com.other", True, False, {}), lambda: s.launch("a", False, False, {}),
+                 lambda: unset.launch("org.other.app", True, False, {})):
         with pytest.raises(flowrun.Unsupported):
             call()
     for answer in ("Usage: tap <x> <y>", "Error: bad point", "failed: no such key", "maybe", "okay", "oklahoma",
@@ -89,7 +91,9 @@ def test_commands_and_what_is_not_known_yet():
         with pytest.raises(flowrun.ScreenError):
             ApksimScreen(lambda c, a=answer: a).tap(1, 2)  # only the known good answer counts
     for tree in ("{}", '{"windows": []}', "not json", '{"windows": [{}]}', '{"windows": [1]}',
-                 '{"windows": [{"bounds": [2000, 3000, 2100, 3100]}]}'):
+                 '{"windows": [{"bounds": [2000, 3000, 2100, 3100]}]}',
+                 '{"display": {"width": 0, "height": 0}, "windows": [{"bounds": [1, 1, 10, 10]}]}',
+                 '{"windows": [{"bounds": [1, 1, 10, 10]}]}'):
         with pytest.raises(flowrun.ScreenError):
             ApksimScreen(lambda c, t=tree: t).nodes()  # no window is no screen, never an empty one
 
@@ -234,5 +238,6 @@ def test_a_restart_that_failed_or_shows_no_window_is_an_error():
     for answers in ({"restart": "error: no activity"}, {"restart": ""}, {"restart": "ok", "ui tree": "{}"},
                     {"restart": "maybe"}, {"restart": "ok: failed"}, {"restart": "restarted: failed"}):
         s = ApksimScreen(lambda c, a=answers: a.get(c, "settled in 1 ms"))
+        s.app = "a"
         with pytest.raises(flowrun.ScreenError):
-            s.launch("", True, False, {})
+            s.launch("a", True, False, {})
