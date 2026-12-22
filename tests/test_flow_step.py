@@ -473,13 +473,47 @@ def test_an_unreadable_crash_log_with_a_helper_running_is_not_a_pass(tmp_path):
 
 
 def test_the_stack_comes_from_the_dropbox_when_the_log_lost_it(tmp_path):
-    entry = ("2026-12-20 11:28:59 data_app_crash (text, 2925 bytes)\nProcess: {app}\nPID: {pid}\nUID: 19203\n\n"
-             "java.lang.RuntimeException: {why}\n\tat android.app.ActivityThread.performLaunchActivity\n")
-    box = {"data_app_crash": entry.format(app=APP, pid=3677, why="mine") + "========================================\n"
-           + entry.format(app="com.other", pid=4000, why="theirs")}
+    entry = ("2023-11-15 03:43:21 data_app_crash (text, 2925 bytes)\nProcess: {app}\nPID: 3677\nUID: 19203\n"
+             "Timestamp: {at}+0530\n\njava.lang.RuntimeException: {why}\n\tat android.app.ActivityThread.main\n")
+    sep = "========================================\n"
+    box = {"data_app_crash": sep.join(entry.format(app=a, at=t, why=w) for a, t, w in [
+        (APP, "2023-11-15 03:43:21.017", "mine"), ("com.other", "2023-11-15 03:43:21.500", "theirs"),
+        (APP, "2023-11-14 03:43:21.017", "yesterday")])}  # since 1700000000 is 2023-11-15 03:43:20 +0530
     d, _ = lava(tmp_path, f"1700000001.000  990  1 I am_crash: [3677,0,{APP},0,E,x,A.java,1]\n", box=box)
     log = d.app_errors(1700000000.0, {APP})
-    assert "from the dropbox, data_app_crash" in log and "RuntimeException: mine" in log and "theirs" not in log
+    assert "from the dropbox, data_app_crash" in log and "RuntimeException: mine" in log
+    assert "theirs" not in log and "yesterday" not in log
+
+
+def test_a_dropbox_that_cannot_be_read_keeps_the_crash(tmp_path):
+    d, _ = lava(tmp_path, f"1700000001.000  990  1 I am_crash: [3677,0,{APP},0,E,x,A.java,1]\n")
+    real = d._adb
+    d._adb = lambda *a, **k: (_ for _ in ()).throw(DriverError("no answer in 60 s")) if "dropbox" in a else real(*a, **k)
+    log = d.app_errors(1700000000.0, {APP})
+    assert "am_crash" in log and "dropbox could not be read" in log
+
+
+def test_a_helper_crash_is_judged_by_who_had_the_pid_at_that_time(tmp_path):
+    ours, other = f"{APP}/x.S", "com.other/.Main"
+    line = "1700000002.000 29693 29693 E AndroidRuntime: FATAL x\n"
+    d, logs = lava(tmp_path, started(29693, HELPER, ours) + started(29693, "com.other", other).replace("1650000000", "1700000005"), line)
+    assert "helper process" in d.app_errors(1700000000.0, {APP})  # it crashed, then the pid went to another process
+    logs["events"] = "1600000000.000  1  1 I am_proc_start: [0]\n" + started(29693, HELPER, ours).replace("1650000000", "1700000005")
+    assert d.app_errors(1700000000.0, {APP}) == ""  # the line came before the helper had the pid
+
+
+def test_a_crash_log_that_cannot_be_read_with_a_helper_running_is_not_a_pass(tmp_path):
+    d, _ = lava(tmp_path, started(29693, HELPER, f"{APP}/x.S"), "not a log\n")
+    with pytest.raises(DriverError, match="crash log has a line that cannot be read"):
+        d.app_errors(1700000000.0, {APP})
+
+
+def test_a_native_stack_in_the_log_needs_no_dropbox(tmp_path):
+    crash = f"1700000001.000  77  77 F DEBUG   : pid: 55, tid: 55, name: x  >>> {APP} <<<\n"
+    d, _ = lava(tmp_path, f"1700000001.000  1  1 I am_crash: [55,0,{APP},0,E,x,A.java,1]\n", crash)
+    real = d._adb
+    d._adb = lambda *a, **k: pytest.fail("read the dropbox") if "dropbox" in a else real(*a, **k)
+    assert ">>> " in d.app_errors(1700000000.0, {APP})
 
 
 def test_a_message_of_several_lines_is_one_record(tmp_path):
