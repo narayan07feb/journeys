@@ -228,8 +228,10 @@ def test_a_sets_hooks_never_run_on_a_simulator(tmp_path):
 
 def test_settle_forgives_only_its_own_timeout():
     ApksimScreen(lambda c: "error: not settled after 3000 ms").settle()
+    ApksimScreen(lambda c: "error: not settled after 3020 ms: a frame is wanted").settle()  # seen live
     for answer in ("error: not settled because disconnected", "error: app crashed", "settled", "settled in x ms",
-                   "error: not settled after 3", "error: not settled after 3000 ms: app crashed"):
+                   "error: not settled after 3", "error: not settled after 3000 ms: app crashed",
+                   "error: not settled after 3020 ms: a frame is wanted, app crashed"):
         with pytest.raises(flowrun.ScreenError):
             ApksimScreen(lambda c, a=answer: a).settle()
 

@@ -178,8 +178,9 @@ class ApksimScreen:
         try:  # the app is quiet again; a screen that keeps moving (a card flight) is not an error
             self.ok("settle 3000 300", r"settled in \d+ ms")
         except flowrun.ScreenError as e:
-            if not re.fullmatch(r"settle: unexpected answer 'error: not settled after \d+ ms'", str(e)):
-                raise  # only the timeout itself, whole; shortcut: form not yet seen on 0.102.0 (A34), fails closed
+            # only the timeout itself, whole, with the one reason seen live on 0.102.0 (22 Dec); any other reason fails
+            if not re.fullmatch(r"settle: unexpected answer 'error: not settled after \d+ ms(: a frame is wanted)?'", str(e)):
+                raise
 
     def type(self, text):
         self.ok("type " + text)
