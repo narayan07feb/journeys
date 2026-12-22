@@ -10,7 +10,7 @@ import yaml
 
 from . import yamlio
 from .actions import QUOTE, ActionError, to_commands, to_selector
-from .drivers.maestro import FILL
+from .drivers.maestro import FILL, FILL_AT
 from .appmap import KINDS, AppMap, Rule
 from .drivers import DRIVERS
 from .journey import YAML_WORDS, Journey, load_journeys
@@ -356,14 +356,14 @@ class Pack:
         if bad:  # names only: another value may be a secret
             self.errors.append(f"{at}: flow env is a map of NAME: \"text\": {', '.join(bad)} is not; {QUOTE}")
         bad = [str(k) for k, v in fill.items() if not (isinstance(k, str) and re.fullmatch(r"[A-Za-z_]\w*", k)
-                                                       and isinstance(v, str) and ("${" in v or re.fullmatch(FILL, v)))
+                                                       and isinstance(v, str) and re.fullmatch(FILL, v))
                ] if isinstance(fill, dict) else ["it"]
-        if bad:  # a ${NAME} value is checked when the run knows it
-            self.errors.append(f"{at}: flow fill is a map of NAME: \"whole number\" or \"x,y\" (a point in pixels): "
-                               f"{', '.join(bad)} is not")
+        if bad:
+            self.errors.append(f"{at}: flow fill is a map of NAME: \"whole number\" or \"x,y\" (a point in pixels), "
+                               f"written here, not ${{...}}: {', '.join(bad)} is not")
         fill = fill if isinstance(fill, dict) else {}
-        if both := sorted(set(fill) & set(env if isinstance(env, dict) else {})):
-            self.errors.append(f"{at}: flow {', '.join(map(str, both))} is in env and in fill: keep it in one")
+        if both := sorted(set(map(str, fill)) & set(map(str, env if isinstance(env, dict) else {}))):
+            self.errors.append(f"{at}: flow {', '.join(both)} is in env and in fill: keep it in one")
         f = self.root / a["path"]
         if not f.is_file():
             self.errors.append(f"{at}: flow {a['path']} is not a file (paths start at the pack folder)")
@@ -376,8 +376,8 @@ class Pack:
             self.errors.append(f"{at}: flow {a['path']} cannot be read: " + (
                 f"not valid YAML at line {mark.line + 1}" if mark else type(e).__name__))
             return
-        if gone := [str(k) for k in fill if f"${{{k}}}" not in text]:
-            self.errors.append(f"{at}: flow {a['path']} has no ${{NAME}} for fill {', '.join(gone)}")
+        if gone := [str(k) for k in fill if k not in {m[2] for m in FILL_AT.finditer(text)}]:
+            self.errors.append(f"{at}: flow {a['path']} has no line `key: ${{NAME}}` for fill {', '.join(gone)}")
         app = head.get("appId") if isinstance(head, dict) else None
         if isinstance(app, str) and "${" not in app and app not in (self.app, *self.app_packages):
             self.errors.append(f"{at}: flow {a['path']} is for {app}, the pack is for {self.app}: its crashes "

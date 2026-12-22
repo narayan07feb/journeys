@@ -100,23 +100,26 @@ def flow_text(app: str, commands: list) -> str:
     return f"appId: {app}\n---\n" + dump(keep_scripts([to_maestro(c) for c in commands]))
 
 
-# A flow step's fill value: a whole number or a point "x,y" in pixels. Nothing else: no line break or ${ can reach
-# the file, and these are the two shapes Maestro reads while it parses a flow, before -e values are known.
+# A flow step's fill value: a whole number or a point "x,y" in pixels, written in the pack (never from ${...}, so never a
+# secret). These are the two shapes Maestro reads while it parses a flow, before -e values are known.
 FILL = r"\d+|\d+, ?\d+"
+# Where a fill goes: a line whose whole value is ${NAME} (`start: ${FROM}`, `- count: ${N}  # note`). Never inside
+# quotes, a {...} map or a ${...} script, so neither YAML's shape nor a script changes.
+FILL_AT = re.compile(r"^([ \t]*(?:- +)?[\w.-]+: +)\$\{(\w+)\}([ \t]*(?:#.*)?)$", re.M)
 
 
 def filled(path: Path, fill: dict[str, str]) -> Path:
-    """A copy of the flow with each ${NAME} of fill written in, next to the file so its runFlow and runScript paths
+    """A copy of the flow with fill written in at FILL_AT lines, next to the file so its runFlow and runScript paths
     still work. Hidden (sync skips dot files), only for this user, and the caller deletes it."""
-    if bad := [k for k, v in fill.items() if not re.fullmatch(FILL, v)]:  # names only: a value may be a secret
+    if bad := [k for k, v in fill.items() if not re.fullmatch(FILL, v)]:
         raise DriverError(f"flow fill {', '.join(bad)}: a whole number or a point x,y in pixels, nothing else")
     try:
-        text = re.sub(r"(?<!\\)\$\{(\w+)\}", lambda m: fill.get(m[1], m[0]), path.read_text(encoding="utf-8"))
+        text = FILL_AT.sub(lambda m: m[1] + fill[m[2]] + m[3] if m[2] in fill else m[0], path.read_text(encoding="utf-8"))
         fd, name = tempfile.mkstemp(prefix=f".{path.stem}.journeys-", suffix=path.suffix, dir=path.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(text)
-        except OSError:
+        except BaseException:  # a stop while writing too: no copy stays
             Path(name).unlink(missing_ok=True)
             raise
     except OSError as e:
@@ -169,7 +172,7 @@ class MaestroDriver(AdbDriver):
         given = [x for k, v in env.items() for x in ("-e", f"{k}={v}")]
         run = filled(path, fill) if fill else path
         try:
-            return self._result(self._run("test", *given, str(run), timeout=timeout_s), [*env.values(), *(fill or {}).values()])
+            return self._result(self._run("test", *given, str(run), timeout=timeout_s), env.values())
         finally:
             if run != path:
                 run.unlink(missing_ok=True)
