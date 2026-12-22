@@ -166,12 +166,14 @@ def _walk(path: Path, cmds, seen) -> list[str]:
             if name in SELECTOR_COMMANDS:
                 out += _bad_selector(arg, at, top=True)
             for k in ("visible", "notVisible", "element"):
-                out += _bad_selector(arg.get(k), f"{at}.{k}")
+                if k in arg:
+                    out += _bad_selector(arg[k], f"{at}.{k}")
             for k in ("when", "while"):
                 if isinstance(arg.get(k), dict):
                     out += [f"{at}.{k}.{kk}" for kk in _keys(arg[k]) if kk not in CONDITION]
                     for kk in ("visible", "notVisible"):
-                        out += _bad_selector(arg[k].get(kk), f"{at}.{k}.{kk}")
+                        if kk in arg[k]:
+                            out += _bad_selector(arg[k][kk], f"{at}.{k}.{kk}")
             if "commands" in arg:
                 out += _walk(path, arg["commands"], seen)
             if isinstance(arg.get("file"), str):
@@ -188,14 +190,15 @@ SELECTOR_COMMANDS = {"assertVisible", "assertNotVisible", "tapOn", "longPressOn"
 
 def _bad_selector(sel, at: str, top: bool = False) -> list[str]:
     """Selector keys this reader does not match on, at any depth (below:, above:, containsChild:)."""
-    if sel is None or isinstance(sel, (str, int, float)) and not isinstance(sel, bool):
+    if isinstance(sel, (str, int, float)) and not isinstance(sel, bool):
         return []
     if not isinstance(sel, dict):
         return [f"{at}: a selector of type {type(sel).__name__}"]
     own = KEYS[at.rsplit(": ", 1)[-1]] if top else SELECTOR
     out = [f"{at}.{k}" for k in sel if k not in own]
     for k in ("below", "above", "containsChild"):
-        out += _bad_selector(sel.get(k), f"{at}.{k}")
+        if k in sel:  # present but null is a selector of no type: refused
+            out += _bad_selector(sel[k], f"{at}.{k}")
     return out
 
 

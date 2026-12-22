@@ -395,6 +395,9 @@ def test_selectors_of_a_wrong_type_are_unsupported(tmp_path):
     for body in ["- assertNotVisible:\n    below: [{width: 5}]\n",
                  "- assertNotVisible:\n    containsChild: [{unknown: 1}]\n",
                  "- runFlow:\n    when:\n      visible: [{bogus: 1}]\n    commands: [back]\n",
-                 "- assertNotVisible: [Play now]\n", "- tapOn: true\n"]:
+                 "- assertNotVisible: [Play now]\n", "- tapOn: true\n",
+                 "- assertNotVisible:\n    text: absent\n    below: null\n",
+                 "- assertNotVisible:\n    text: absent\n    containsChild: null\n",
+                 "- runFlow:\n    when:\n      visible: null\n    commands: [back]\n"]:
         r = go(Stand(HOME), flow(tmp_path, "- launchApp\n" + body))
         assert not r.ok and r.unsupported, (body, r.message)

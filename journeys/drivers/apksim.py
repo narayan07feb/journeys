@@ -109,9 +109,6 @@ class Channel:
             pass
 
 
-RESTART_FAILED = ("error", "unknown", "usage", "not found", "no activity", "no window", "no picker", "failed")
-
-
 class ApksimScreen:
     """flowrun's Screen over the control channel. shortcut: the command forms are the ones apksim's own scripts write
     (A34); a form apksim refuses comes back as a ScreenError, so a wrong guess fails the flow, never passes it."""
@@ -157,8 +154,10 @@ class ApksimScreen:
             self.size = (int(disp["width"]), int(disp["height"]))
         for w in tree.get("windows") or []:
             walk(w, -1)
-        if not any(n.bounds[2] > n.bounds[0] and n.bounds[3] > n.bounds[1] for n in out):  # a real screen has a root
-            raise flowrun.ScreenError("ui tree: no element with a size")
+        w, h = self.size
+        if not any(n.bounds[2] > max(n.bounds[0], 0) and n.bounds[3] > max(n.bounds[1], 0) and n.bounds[0] < w
+                   and n.bounds[1] < h for n in out):  # a real screen has a root on the display
+            raise flowrun.ScreenError("ui tree: no element on the display")
         return out
 
     def tap(self, x, y, long=False):
@@ -175,8 +174,8 @@ class ApksimScreen:
         try:  # the app is quiet again; a screen that keeps moving (a card flight) is not an error
             self.ok("settle 3000 300", r"settled in \d+ ms")
         except flowrun.ScreenError as e:
-            if not re.search(r"unexpected answer 'error: not settled after \d", str(e)):  # only the timeout itself
-                raise
+            if not re.fullmatch(r"settle: unexpected answer 'error: not settled after \d+ ms'", str(e)):
+                raise  # only the timeout itself, whole; shortcut: form not yet seen on 0.102.0 (A34), fails closed
 
     def type(self, text):
         self.ok("type " + text)
@@ -197,9 +196,9 @@ class ApksimScreen:
             raise flowrun.Unsupported(f"launchApp {app}: the simulator runs only {self.app}")
         if not stop:
             raise flowrun.Unsupported("launchApp stopApp: false: apksim can only restart the app")
-        line = self.call("restart")  # its good answer is not documented: apksim's own failure list, then a real window
-        if not line.strip() or line.lower().startswith(RESTART_FAILED):
-            raise flowrun.ScreenError(f"restart: {line[:120]!r}")
+        # shortcut: restart's good answer is not documented (A34): only these whole forms count, so another one fails
+        # closed with the answer in the message; add it here once seen on a live instance.
+        self.ok("restart", r"ok|restarted")
         self.settle()  # the old screen can answer for a moment after a restart
         self.nodes()
 
