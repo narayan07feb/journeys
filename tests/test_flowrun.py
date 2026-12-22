@@ -253,15 +253,45 @@ def test_javascript_output_copied_text_and_assert_true(tmp_path):
     assert not r.ok and "ReferenceError" in r.message  # a JS error is a FAIL, never an empty text
 
 
+# Every way out of the JavaScript context we know of: each must fail, or reach nothing of the host.
+ESCAPES = [
+    ("require", "require('child_process')"),
+    ("process", "process.pid"),
+    ("module", "module.require('fs')"),
+    ("global process", "globalThis.process.pid"),
+    ("this constructor", "this.constructor.constructor('return process')().pid"),
+    ("globalThis constructor", "globalThis.constructor.constructor('return process')().pid"),
+    ("output constructor", "output.constructor.constructor('return process')().pid"),
+    ("maestro constructor", "maestro.constructor.constructor('return process')().pid"),
+    ("env string constructor", "SECRET.constructor.constructor('return process')().pid"),
+    ("arrow constructor", "(() => 1).constructor('return process')().pid"),
+    ("caught error constructor", "(() => { try { null.x } catch (e) { return e.constructor.constructor('return process')().pid } })()"),
+    ("eval", "eval('1 + 1')"),
+    ("Function", "Function('return 1')()"),
+    ("stack frames this", "(() => { Error.prepareStackTrace = (e, f) => f.map(c => c.getThis()).find(t => t && t.process);"
+                          " const t = new Error().stack; return t.process.pid })()"),
+    ("stack frames function", "(() => { Error.prepareStackTrace = (e, f) => f.map(c => c.getFunction()).filter(Boolean);"
+                              " return new Error().stack.find(fn => fn('return process')).pid })()"),
+    ("wasm", "new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])).constructor.name"),
+    ("endless loop", "(() => { for (;;) {} })()"),
+    ("endless promise jobs", "(() => { const f = () => Promise.resolve().then(f); f(); return 1 })()"),
+]
+
+
 @pytest.mark.skipif(not HAS_NODE, reason="node is not installed")
-def test_javascript_has_no_require_or_process(tmp_path):
-    for expr in ("require('fs')", "process.env"):
-        r = go(Stand(HOME), flow(tmp_path, f"- launchApp\n- evalScript: ${{{expr}}}\n"))
-        assert not r.ok and not r.unsupported, expr
-    for way in ("this", "output", "maestro", "output.constructor"):  # every object is made inside: no way out
-        expr = f"{way}.constructor.constructor('return process')().pid"
-        r = go(Stand(HOME), flow(tmp_path, f"- launchApp\n- evalScript: ${{output.x = 1}}\n- evalScript: ${{{expr}}}\n"))
-        assert not r.ok and "process is not defined" in r.message, (way, r.message)
+@pytest.mark.parametrize("way, expr", ESCAPES, ids=[w for w, _ in ESCAPES])
+def test_no_way_out_of_the_javascript_context(tmp_path, way, expr):
+    r = go(Stand(HOME), flow(tmp_path, f"- launchApp\n- evalScript: ${{output.x = 1}}\n- evalScript: ${{{expr}}}\n"),
+           env={"SECRET": "s3cret"})
+    assert not r.ok and not r.unsupported and "JavaScript" in r.message, (way, r.message)
+
+
+@pytest.mark.skipif(not HAS_NODE, reason="node is not installed")
+def test_a_dynamic_import_loads_nothing(tmp_path):
+    body = ("- launchApp\n- evalScript: ${import('fs').then(m => { output.fs = typeof m.readFileSync })}\n"
+            "- assertTrue: ${output.fs === undefined}\n")
+    r = go(Stand(HOME), flow(tmp_path, body))
+    assert r.ok, r.message
 
 
 def test_env_values_reach_node_on_stdin_not_its_command_line(tmp_path, monkeypatch):

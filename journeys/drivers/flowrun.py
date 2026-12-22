@@ -3,7 +3,8 @@
 Strict: a command, or an option key of a command, that is not implemented here is UNSUPPORTED, both in the check of
 the whole file before the first command runs and if it is reached anyway. UNSUPPORTED is a failed flow, never a pass.
 Text in `${...}` is JavaScript, as in Maestro: it runs in node, in a fresh context with no require, process or file
-access, and the env values reach node on stdin, never on its command line.
+access and no code from strings, and the env values reach node on stdin, never on its command line. Node's vm is not a
+security boundary against hostile code: the flows are the team's own, as with Maestro itself.
 """
 from __future__ import annotations
 
@@ -202,17 +203,27 @@ def _keys(c: dict) -> list:
 
 # ---------------------------------------------------------------- JavaScript
 
-_NODE_JS = r"""
+_NODE_JS = r"""'use strict';
+// Host side, strict: its stack frames give a flow no `this` and no function (CallSite.getThis/getFunction).
 const vm = require('vm'); let s = ''; process.stdin.on('data', d => s += d).on('end', () => {
-  const box = Object.create(null); box.__q = s;  // no prototype, only text: no object in the context leads out
-  const ctx = vm.createContext(box);
-  const js = "(() => { const q = JSON.parse(__q); delete globalThis.__q; for (const k in q.env) globalThis[k] = q.env[k];" +
-    " globalThis.output = q.output; globalThis.maestro = {copiedText: q.copied}; let r;" +
-    " try { const v = (0, eval)(q.expr); r = {truthy: !!v, text: v === undefined ? 'undefined' : v === null ? 'null'" +
-    " : typeof v === 'object' ? JSON.stringify(v) : String(v)}; } catch (e) { r = {error: String(e)}; }" +
-    " r.output = globalThis.output; return JSON.stringify(r); })()";
-  let out; try { out = vm.runInContext(js, ctx, {timeout: 2000}); } catch (e) { out = JSON.stringify({error: String(e)}); }
-  process.stdout.write(typeof out === 'string' ? out : JSON.stringify({error: 'no answer'})); });
+  let out;
+  try {
+    const q = JSON.parse(s);
+    // No prototype, only text: no host object is inside. No code from strings and no wasm: Function('...'), eval and
+    // x.constructor.constructor fail. Promise jobs run inside the time limit.
+    const box = Object.create(null); box.__q = s;
+    const ctx = vm.createContext(box, {codeGeneration: {strings: false, wasm: false}, microtaskMode: 'afterEvaluate'});
+    const run = (code) => new vm.Script(code).runInContext(ctx, {timeout: 2000});
+    run("'use strict'; (() => { const q = JSON.parse(__q); delete globalThis.__q; for (const k in q.env) " +
+        "globalThis[k] = q.env[k]; globalThis.output = q.output; globalThis.maestro = {copiedText: q.copied}; })()");
+    let r;
+    try { box.__r = run(q.expr); r = run("(() => { const v = globalThis.__r; delete globalThis.__r; return JSON.stringify(" +
+      "{truthy: !!v, text: v === undefined ? 'undefined' : v === null ? 'null' : typeof v === 'object' ? " +
+      "JSON.stringify(v) : String(v), output: globalThis.output}); })()"); }
+    catch (e) { r = run("(e) => JSON.stringify({error: String(e), output: globalThis.output})")(e); }
+    out = typeof r === 'string' ? r : JSON.stringify({error: 'no answer'});
+  } catch (e) { out = JSON.stringify({error: 'the script could not run: ' + (e && e.message)}); }
+  process.stdout.write(out); });
 """
 
 
