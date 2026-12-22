@@ -117,8 +117,9 @@ SETTLE_TIMEOUT = (r"error: not settled after \d+ ms(: a frame is wanted"
 # change, and a new snapshot (a moved rev) kept the old texts. The accessibility nodes (`nodes tree`) showed the screen.
 FRESH_S = 10.0  # how long a tree may take to agree with the accessibility nodes before the read fails
 LONG_PRESS_MS = 1200  # a still swipe this long opened a long-press menu live (22 Dec); apksim has no long-press command
-A11Y_FLAGS = re.compile(r"(?!.*(.).*\1)[vscdfkK]*")  # the flag letters seen live (22 Dec): k checkable, K checked, d on cards that cannot be played
+A11Y_FLAGS = re.compile(r"(?!.*(.).*\1)[vscdfkK]*")  # the flag letters seen live (22 Dec): k checkable, K checked; d seen live, meaning not known
 A11Y_CLASS = re.compile(r"[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+")
+ROOT = "\x00window"  # the item of a window's own bounds, on both sides
 A11Y_BOUNDS = re.compile(r"(-?\d+),(-?\d+),(-?\d+),(-?\d+)")
 
 
@@ -135,9 +136,14 @@ def a11y_items(answer: str) -> list | None:
         if (len(f) != 8 or f[7] or not f[0].isdigit() or not A11Y_CLASS.fullmatch(f[1]) or not A11Y_FLAGS.fullmatch(f[3])
                 or ("K" in f[3] and "k" not in f[3]) or not (m := A11Y_BOUNDS.fullmatch(f[4]))):
             return None
+        if "v" not in f[3] and (f[5] or f[6]):  # live, a node with no v had an id at most (a card in flight)
+            return None
+        b = tuple(int(v) for v in m.groups())
+        if f[0] == "0":  # a window's root: its bounds are the window's (seen live on a dialog too)
+            items.append((ROOT, "", "", None, b))
         item = (f[2], f[5], f[6], ("K" in f[3]) if "k" in f[3] else None)
         if item != ("", "", "", None):
-            items.append(item + (tuple(int(v) for v in m.groups()),))
+            items.append(item + (b,))
     return items
 
 
@@ -148,6 +154,7 @@ class ApksimScreen:
     def __init__(self, call):
         self.call = call
         self.size = (1080, 2400)  # until the first `ui tree` gives the display
+        self.display: tuple[int, int] | None = None
 
     def ok(self, cmd, good: str = "ok"):
         """Only the command's whole known good answer (a regex) counts as done (A34): anything else is an error."""
@@ -210,14 +217,20 @@ class ApksimScreen:
 
         disp = tree.get("display")
         try:
-            self.size = (int(disp["width"]), int(disp["height"]))
+            size = (int(disp["width"]), int(disp["height"]))
         except (TypeError, KeyError, ValueError):
             raise flowrun.ScreenError("ui tree: no display size") from None
-        if min(self.size) <= 0:
-            raise flowrun.ScreenError(f"ui tree: a display of {self.size[0]}x{self.size[1]}")
+        if min(size) <= 0:
+            raise flowrun.ScreenError(f"ui tree: a display of {size[0]}x{size[1]}")
+        # review r3: the accessibility nodes have no display size, so it must stay the first tree's for the whole run
+        if self.display and size != self.display:
+            raise flowrun.ScreenError(f"ui tree: the display changed from {self.display[0]}x{self.display[1]} to {size[0]}x{size[1]}")
+        self.size = self.display = size
         # only the windows the accessibility nodes come from: one behind a dialog kept old texts live
         for w in tree["windows"]:
             if w.get("accessible") is True:
+                b = w.get("bounds")
+                items.append((ROOT, "", "", None, tuple(int(x) for x in b[:4]) if isinstance(b, list) else None))
                 walk(w, -1)
         w, h = self.size
         if not any(n.bounds[2] > max(n.bounds[0], 0) and n.bounds[3] > max(n.bounds[1], 0) and n.bounds[0] < w

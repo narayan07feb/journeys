@@ -296,11 +296,13 @@ def test_settle_through_a_real_channel(tmp_path):
 
 
 def test_the_accessibility_nodes_count_only_in_the_form_seen_live():
-    assert apksim.a11y_items(NODES) == [("com.example.app:id/play", "Play", "", None, (0, 100, 500, 200)),
+    assert apksim.a11y_items(NODES) == [(apksim.ROOT, "", "", None, (0, 0, 1080, 2340)), ("com.example.app:id/play", "Play", "", None, (0, 100, 500, 200)),
                                         ("sound", "Sound", "", True, (0, 300, 1080, 400)), ("", "", "Icon", None, (10, 310, 100, 390))]
     assert apksim.a11y_items("") is None  # review r3: no nodes is no evidence of an empty screen
-    assert apksim.a11y_items(rec(0, "a.V", "", "ckfv", "0,1,2,3")) == [("", "", "", False, (0, 1, 2, 3))]
+    assert apksim.a11y_items(rec(1, "a.V", "", "ckfv", "0,1,2,3")) == [("", "", "", False, (0, 1, 2, 3))]
     assert apksim.a11y_items(rec(9, "a.V", "hand-card", "cdv", "0,1,2,3")) == [("hand-card", "", "", None, (0, 1, 2, 3))]  # live
+    assert apksim.a11y_items(rec(9, "a.V", "flying-back", "", "0,1,2,3")) == [("flying-back", "", "", None, (0, 1, 2, 3))]  # live
+    assert apksim.a11y_items(rec(9, "a.V", "", "c", "0,1,2,3", "Play")) is None  # never seen live: text on a node with no v
     for answer in (NODES[:-1], NODES + "x", rec(0, "a.V", "", "v", "0,1,2", "a"), rec("x", "a.V", "", "v", "0,1,2,3", "a"),
                    rec(0, "a.V", "", "v!", "0,1,2,3", "a"), rec(0, "a.V", "", "v", "0,1,2,3", "a\tb"),
                    rec(0, "a.V", "", "v", "0,1,2,3", "a")[:-2] + "\x1e", "error: no window", "[0,1,2,3] text=\"a\" ; ",
@@ -322,7 +324,7 @@ def test_a_tree_that_disagrees_with_the_screen_fails_the_read(monkeypatch):
     behind = {**TREE, "windows": [{**TREE["windows"][0], "accessible": False}, {
         "id": "w1", "accessible": True, "bounds": [0, 0, 1080, 2340], "children": [
             {"id": "d", "type": "view", "text": "Leave?", "bounds": [0, 900, 1080, 1000]}]}]}
-    ns = screen_of(tree=behind, nodes=rec(0, "a.V", "", "v", "0,900,1080,1000", "Leave?"))[0].nodes()
+    ns = screen_of(tree=behind, nodes=rec(0, "a.F", "", "v", "0,0,1080,2340") + rec(1, "a.V", "", "v", "0,900,1080,1000", "Leave?"))[0].nodes()
     assert [n.text for n in ns if n.text] == ["Leave?"]  # the window behind a dialog is not read
 
 
@@ -367,12 +369,12 @@ def test_a_compose_switch_says_its_state_and_it_must_agree():
         return {**TREE, "windows": [{"id": "w", "accessible": True, "bounds": [0, 0, 1080, 2340], "children": [
             {"id": "s", "type": "compose", "bounds": [0, 0, 500, 100], "semantics": {"testTag": "t", "toggle": state}}]}]}
     for state, flags in (("On", "ckKfv"), ("Off", "ckfv")):
-        ns = screen_of(tree=tree(state), nodes=rec(0, "a.V", "t", flags, "0,0,500,100"))[0].nodes()
+        ns = screen_of(tree=tree(state), nodes=rec(0, "a.F", "", "v", "0,0,1080,2340") + rec(1, "a.V", "t", flags, "0,0,500,100"))[0].nodes()
         assert [n.checked for n in ns if n.id == "t"] == [state == "On"]
     with pytest.raises(flowrun.ScreenError, match="does not agree"):
         apksim.FRESH_S, old = 0.1, apksim.FRESH_S
         try:
-            screen_of(tree=tree("On"), nodes=rec(0, "a.V", "t", "ckfv", "0,0,500,100"))[0].nodes()  # an old switch state
+            screen_of(tree=tree("On"), nodes=rec(0, "a.F", "", "v", "0,0,1080,2340") + rec(1, "a.V", "t", "ckfv", "0,0,500,100"))[0].nodes()  # an old switch state
         finally:
             apksim.FRESH_S = old
 
@@ -398,7 +400,23 @@ def test_values_swapped_between_two_nodes_at_the_same_bounds_do_not_agree(monkey
     tree = {**TREE, "windows": [{"id": "w", "accessible": True, "bounds": [0, 0, 1080, 2340], "children": [
         {"id": "a", "type": "view", "resId": "a", "checked": True, "bounds": [0, 0, 100, 100]},
         {"id": "b", "type": "view", "resId": "b", "checked": False, "bounds": [0, 0, 100, 100]}]}]}
-    fresh = rec(0, "a.V", "a", "kKv", "0,0,100,100") + rec(0, "a.V", "b", "kv", "0,0,100,100")
+    fresh = rec(0, "a.F", "", "v", "0,0,1080,2340") + rec(1, "a.V", "a", "kKv", "0,0,100,100") + rec(1, "a.V", "b", "kv", "0,0,100,100")
     assert [n.id for n in screen_of(tree=tree, nodes=fresh)[0].nodes() if n.id] == ["a", "b"]
     with pytest.raises(flowrun.ScreenError, match="does not agree"):
-        screen_of(tree=tree, nodes=rec(0, "a.V", "a", "kv", "0,0,100,100") + rec(0, "a.V", "b", "kKv", "0,0,100,100"))[0].nodes()
+        screen_of(tree=tree, nodes=rec(0, "a.F", "", "v", "0,0,1080,2340") + rec(1, "a.V", "a", "kv", "0,0,100,100") + rec(1, "a.V", "b", "kKv", "0,0,100,100"))[0].nodes()
+
+
+def test_the_window_and_display_size_must_agree_too(monkeypatch):
+    """Review r3: a stale window size with the same nodes passed assertNotVisible; each window root is compared, and
+    the display may not change during a run (the accessibility nodes do not give it)."""
+    monkeypatch.setattr(apksim, "FRESH_S", 0.1, raising=False)
+    go = {"id": "g", "type": "view", "text": "Go", "bounds": [60, 10, 80, 30]}
+    tree = {**TREE, "display": {"width": 50, "height": 100},
+            "windows": [{"id": "w", "accessible": True, "bounds": [0, 0, 50, 100], "children": [go]}]}
+    with pytest.raises(flowrun.ScreenError, match="does not agree"):
+        screen_of(tree=tree, nodes=rec(0, "a.F", "", "v", "0,0,100,100") + rec(1, "a.V", "", "v", "60,10,80,30", "Go"))[0].nodes()
+    s, _ = screen_of()
+    s.nodes()
+    s.call = lambda c, _t=json.dumps({**TREE, "display": {"width": 500, "height": 2340}}): _t if c == "ui tree" else NODES
+    with pytest.raises(flowrun.ScreenError, match="display changed"):
+        s.nodes()
