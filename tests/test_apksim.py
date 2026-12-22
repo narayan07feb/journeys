@@ -293,30 +293,31 @@ def test_settle_through_a_real_channel(tmp_path):
 
 
 def test_the_accessibility_nodes_count_only_in_the_form_seen_live():
-    assert apksim.a11y_items(NODES) == {
-        ("id", "com.example.app:id/play", (0, 100, 500, 200)): 1, ("text", "Play", (0, 100, 500, 200)): 1,
-        ("id", "sound", (0, 300, 1080, 400)): 1, ("text", "Sound", (0, 300, 1080, 400)): 1,
-        ("checked", True, (0, 300, 1080, 400)): 1, ("desc", "Icon", (10, 310, 100, 390)): 1}
-    assert apksim.a11y_items("") == {}
-    assert apksim.a11y_items(rec(0, "V", "", "ckfv", "0,1,2,3")) == {("checked", False, (0, 1, 2, 3)): 1}
-    for answer in (NODES[:-1], NODES + "x", rec(0, "V", "", "v", "0,1,2", "a"), rec("x", "V", "", "v", "0,1,2,3", "a"),
-                   rec(0, "V", "", "v!", "0,1,2,3", "a"), rec(0, "V", "", "v", "0,1,2,3", "a\tb"),
-                   rec(0, "V", "", "v", "0,1,2,3", "a")[:-2] + "\x1e", "error: no window", "[0,1,2,3] text=\"a\" ; "):
+    assert apksim.a11y_items(NODES) == [("com.example.app:id/play", "Play", "", None, (0, 100, 500, 200)),
+                                        ("sound", "Sound", "", True, (0, 300, 1080, 400)), ("", "", "Icon", None, (10, 310, 100, 390))]
+    assert apksim.a11y_items("") == []
+    assert apksim.a11y_items(rec(0, "a.V", "", "ckfv", "0,1,2,3")) == [("", "", "", False, (0, 1, 2, 3))]
+    for answer in (NODES[:-1], NODES + "x", rec(0, "a.V", "", "v", "0,1,2", "a"), rec("x", "a.V", "", "v", "0,1,2,3", "a"),
+                   rec(0, "a.V", "", "v!", "0,1,2,3", "a"), rec(0, "a.V", "", "v", "0,1,2,3", "a\tb"),
+                   rec(0, "a.V", "", "v", "0,1,2,3", "a")[:-2] + "\x1e", "error: no window", "[0,1,2,3] text=\"a\" ; ",
+                   rec(0, "", "", "v", "0,1,2,3", "a"), rec(0, "a.V", "", "garbage", "0,1,2,3", "a"), rec(0, "V", "", "v", "0,1,2,3", "a")):
         assert apksim.a11y_items(answer) is None  # a form not seen live never agrees
 
 
 def test_a_tree_that_disagrees_with_the_screen_fails_the_read(monkeypatch):
     monkeypatch.setattr(apksim, "FRESH_S", 0.2, raising=False)
     for nodes in (NODES.replace("\tPlay\t", "\tStop\t"), NODES.replace("0,100,500,200", "0,150,500,250"),
-                  NODES + rec(1, "V", "", "v", "0,600,90,700", "New"), NODES.split("\x1e", 2)[2],
+                  NODES + rec(1, "a.V", "", "v", "0,600,90,700", "New"), NODES.split("\x1e", 2)[2],
                   NODES.replace("ckKfv", "ckfv"), NODES.replace("com.example.app:id/play", "com.example.app:id/stop"),
-                  NODES.replace("\tsound\t", "\t\t"), "not nodes"):
+                  NODES.replace("\tsound\t", "\t\t"), "not nodes",
+                  # the same nodes in another order (Play and Sound swapped)
+                  "\x1e".join([NODES.split("\x1e")[i] for i in (0, 2, 1, 3)]) + "\x1e"):
         with pytest.raises(flowrun.ScreenError, match="does not agree"):
             screen_of(nodes=nodes)[0].nodes()
     behind = {**TREE, "windows": [{**TREE["windows"][0], "accessible": False}, {
         "id": "w1", "accessible": True, "bounds": [0, 0, 1080, 2340], "children": [
             {"id": "d", "type": "view", "text": "Leave?", "bounds": [0, 900, 1080, 1000]}]}]}
-    ns = screen_of(tree=behind, nodes=rec(0, "V", "", "v", "0,900,1080,1000", "Leave?"))[0].nodes()
+    ns = screen_of(tree=behind, nodes=rec(0, "a.V", "", "v", "0,900,1080,1000", "Leave?"))[0].nodes()
     assert [n.text for n in ns if n.text] == ["Leave?"]  # the window behind a dialog is not read
 
 
@@ -361,11 +362,38 @@ def test_a_compose_switch_says_its_state_and_it_must_agree():
         return {**TREE, "windows": [{"id": "w", "accessible": True, "bounds": [0, 0, 1080, 2340], "children": [
             {"id": "s", "type": "compose", "bounds": [0, 0, 500, 100], "semantics": {"testTag": "t", "toggle": state}}]}]}
     for state, flags in (("On", "ckKfv"), ("Off", "ckfv")):
-        ns = screen_of(tree=tree(state), nodes=rec(0, "V", "t", flags, "0,0,500,100"))[0].nodes()
+        ns = screen_of(tree=tree(state), nodes=rec(0, "a.V", "t", flags, "0,0,500,100"))[0].nodes()
         assert [n.checked for n in ns if n.id == "t"] == [state == "On"]
     with pytest.raises(flowrun.ScreenError, match="does not agree"):
         apksim.FRESH_S, old = 0.1, apksim.FRESH_S
         try:
-            screen_of(tree=tree("On"), nodes=rec(0, "V", "t", "ckfv", "0,0,500,100"))[0].nodes()  # an old switch state
+            screen_of(tree=tree("On"), nodes=rec(0, "a.V", "t", "ckfv", "0,0,500,100"))[0].nodes()  # an old switch state
         finally:
             apksim.FRESH_S = old
+
+
+def test_what_the_accessibility_nodes_do_not_confirm_is_unsupported(tmp_path):
+    """Review r2: a hint, a parent and the enabled state are not in `nodes tree`, so an old one could pass."""
+    tree = {**TREE, "windows": [{**TREE["windows"][0], "children": [
+        {"id": "h", "type": "view", "hint": "Play", "bounds": [0, 0, 100, 100]}]}]}
+    s, _ = screen_of(tree=tree, nodes=rec(0, "a.F", "", "v", "0,0,1080,2340") + rec(1, "a.E", "", "cfv", "0,0,100,100"))
+    path = tmp_path / "f.yaml"
+    path.write_text('appId: com.example.app\n---\n- assertVisible: "Play"\n')
+    assert not flowrun.run(s, path, "com.example.app", {}, 5).ok  # a hint is not read
+    s, _ = screen_of()
+    for sel in ('{id: "sound", containsChild: {text: "Icon"}}', '{text: "Play", enabled: true}'):
+        for cmd in ("assertVisible", "assertNotVisible"):
+            path.write_text(f"appId: com.example.app\n---\n- {cmd}: {sel}\n")
+            r = flowrun.run(s, path, "com.example.app", {}, 5)
+            assert not r.ok and r.unsupported, (cmd, sel, r)
+
+
+def test_values_swapped_between_two_nodes_at_the_same_bounds_do_not_agree(monkeypatch):
+    monkeypatch.setattr(apksim, "FRESH_S", 0.1, raising=False)
+    tree = {**TREE, "windows": [{"id": "w", "accessible": True, "bounds": [0, 0, 1080, 2340], "children": [
+        {"id": "a", "type": "view", "resId": "a", "checked": True, "bounds": [0, 0, 100, 100]},
+        {"id": "b", "type": "view", "resId": "b", "checked": False, "bounds": [0, 0, 100, 100]}]}]}
+    fresh = rec(0, "a.V", "a", "kKv", "0,0,100,100") + rec(0, "a.V", "b", "kv", "0,0,100,100")
+    assert [n.id for n in screen_of(tree=tree, nodes=fresh)[0].nodes() if n.id] == ["a", "b"]
+    with pytest.raises(flowrun.ScreenError, match="does not agree"):
+        screen_of(tree=tree, nodes=rec(0, "a.V", "a", "kv", "0,0,100,100") + rec(0, "a.V", "b", "kKv", "0,0,100,100"))[0].nodes()
