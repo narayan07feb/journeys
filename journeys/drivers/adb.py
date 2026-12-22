@@ -148,7 +148,7 @@ class AdbDriver(Driver):
             trace = f"({error})" if error else "\n".join(
                 [self._trace([ln for _, ln in crash], pids, packages)] + helper_lines)
             # a native stack is logged by a dump process that names the pid
-            if missing := {p for p in pids if p not in {_pid(ln) for ln in trace.splitlines() if ln.strip()[:1].isdigit()}
+            if missing := {p for p in pids if p not in {_pid(ln) for ln in trace.split(chr(10)) if ln.strip()[:1].isdigit()}  # rows split only at \n
                            and f"pid: {p}," not in trace}:
                 trace += self._dropbox({p: procs[p] for p in missing}, since)  # this device cut those lines
             return mask("\n".join(dict.fromkeys(hits)))[:2000] + "\n" + mask(trace)[:6000]  # masked before the cut

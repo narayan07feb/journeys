@@ -516,6 +516,14 @@ def test_a_helper_record_is_only_its_own_lines(tmp_path):
     assert "helper.Frame" in log and "their.Secret" not in log
 
 
+@pytest.mark.parametrize("odd", ["\r", "\x0b", "\u2028"])
+def test_a_control_character_in_a_crash_log_row_keeps_the_crash(tmp_path, odd):
+    crash = f"1700000001.000  55  55 E AndroidRuntime: java.lang.Error: bad{odd}7\n"  # Java: 'bad<CR>7'
+    d, _ = phone_logs(tmp_path, f"1700000001.000  1  1 I am_crash: [55,0,{APP},0,E,x,A.java,1]\n", crash)
+    log = d.app_errors(1700000000.0, {APP})
+    assert "am_crash" in log and f"bad{odd}7" in log
+
+
 def test_another_apps_helper_of_the_same_name_is_not_the_apps(tmp_path):
     name = "com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0"
     events = started(500, name, f"{APP}/x.S0:0") + started(700, name, "com.other/x.S0:0")
