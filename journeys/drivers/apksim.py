@@ -18,6 +18,7 @@ import tempfile
 import time
 import uuid
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 from . import flowrun
@@ -110,6 +111,26 @@ class Channel:
 
 
 SETTLE_TIMEOUT = r"error: not settled after \d+ ms(: a frame is wanted)?"
+# `ui tree` can be older than the screen: seen live on 0.102.0 (22 Dec), an idle screen kept a tree from before its last
+# change, and a new snapshot (a moved rev) kept the old texts. The accessibility nodes (`nodes`) showed the screen.
+FRESH_S = 10.0  # how long a tree may take to agree with the accessibility nodes before the read fails
+LONG_PRESS_MS = 1200  # a still swipe this long opened a long-press menu live (22 Dec); apksim has no long-press command
+A11Y_ITEM = re.compile(r'\[(-?\d+),(-?\d+),(-?\d+),(-?\d+)\]((?: [a-z]+(?:="[^"\\]*")?)*)')
+
+
+def a11y_items(line: str) -> Counter | None:
+    """The `nodes` answer as (text|desc, value, bounds) items; None when any record is not in the form seen live."""
+    items: Counter = Counter()
+    for rec in line.split(" ; ") if line else []:
+        # shortcut: a value with a quote, a backslash or " ; " in it is not in a known form, so the tree never agrees and
+        # the read fails; learn the escape from a live answer before allowing it
+        m = A11Y_ITEM.fullmatch(rec)
+        if not m:
+            return None
+        b = tuple(int(v) for v in m.groups()[:4])
+        for k, v in re.findall(r' (text|desc)="([^"]*)"', m.group(5)):
+            items[(k, v, b)] += 1
+    return items
 
 
 class ApksimScreen:
@@ -128,6 +149,18 @@ class ApksimScreen:
         return line
 
     def nodes(self) -> list[flowrun.Node]:
+        """The screen's elements, only from a tree that agrees with the accessibility nodes read with it: an old tree
+        could pass a check on a screen that is gone. A tree that does not agree in FRESH_S fails the read."""
+        end = time.monotonic() + FRESH_S
+        while True:
+            out, items = self._tree()
+            if a11y_items(self.call("nodes")) == items:
+                return out
+            if time.monotonic() > end:
+                raise flowrun.ScreenError(f"ui tree: it does not agree with the screen's accessibility nodes in {FRESH_S:.0f} s")
+            time.sleep(0.3)
+
+    def _tree(self) -> tuple[list[flowrun.Node], Counter]:
         try:
             tree = json.loads(self.call("ui tree"))
         except ValueError:
@@ -135,6 +168,7 @@ class ApksimScreen:
         if not isinstance(tree, dict) or not tree.get("windows") or not all(isinstance(w, dict) for w in tree["windows"]):
             raise flowrun.ScreenError("ui tree: no window")  # no window is no screen, never an empty one
         out: list[flowrun.Node] = []
+        items: Counter = Counter()
 
         def walk(n: dict, parent: int) -> None:
             sem = n.get("semantics") or {}
@@ -149,6 +183,9 @@ class ApksimScreen:
                     bounds=tuple(int(x) for x in b[:4]), clickable=bool(n.get("clickable") or sem.get("clickable")),
                     enabled=n.get("enabled", sem.get("enabled", True)) is not False,
                     checked=checked if isinstance(checked, bool) else None, parent=parent))
+                for k in ("text", "desc"):
+                    if v := n.get(k) or sem.get(k):
+                        items[(k, str(v), out[-1].bounds)] += 1
             for k in n.get("children") or []:
                 walk(k, me if not hidden else parent)
 
@@ -159,18 +196,18 @@ class ApksimScreen:
             raise flowrun.ScreenError("ui tree: no display size") from None
         if min(self.size) <= 0:
             raise flowrun.ScreenError(f"ui tree: a display of {self.size[0]}x{self.size[1]}")
-        for w in tree.get("windows") or []:
-            walk(w, -1)
+        # only the windows the accessibility nodes come from: one behind a dialog kept old texts live
+        for w in tree["windows"]:
+            if w.get("accessible") is True:
+                walk(w, -1)
         w, h = self.size
         if not any(n.bounds[2] > max(n.bounds[0], 0) and n.bounds[3] > max(n.bounds[1], 0) and n.bounds[0] < w
                    and n.bounds[1] < h for n in out):  # a real screen has a root on the display
             raise flowrun.ScreenError("ui tree: no element on the display")
-        return out
+        return out, items
 
     def tap(self, x, y, long=False):
-        if long:
-            raise flowrun.Unsupported("longPressOn: no apksim form for a long press is known yet")
-        self.ok(f"tap {x} {y}")
+        self.ok(f"swipe {x} {y} {x} {y} {LONG_PRESS_MS}" if long else f"tap {x} {y}")
         self.settle()
 
     def swipe(self, x1, y1, x2, y2, ms):

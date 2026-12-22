@@ -44,43 +44,50 @@ def test_instances_are_found_by_owner(tmp_path):
 
 
 TREE = {"activity": "x.Main", "nodes": 5, "display": {"width": 1080, "height": 2340}, "windows": [{
-    "id": "w0", "type": "view", "bounds": [0, 0, 1080, 2340], "children": [
+    "id": "w0", "type": "view", "accessible": True, "bounds": [0, 0, 1080, 2340], "children": [
         {"id": "n1", "type": "view", "resId": "com.example.app:id/play", "text": "Play", "bounds": [0, 100, 500, 200],
          "clickable": True},
         {"id": "n2", "type": "compose", "bounds": [0, 300, 1080, 400], "semantics": {"testTag": "sound", "text": "Sound",
                                                                                      "checked": True}, "children": [
             {"id": "n3", "type": "compose", "bounds": [10, 310, 100, 390], "semantics": {"desc": "Icon"}}]},
         {"id": "n4", "type": "view", "text": "Hidden", "visibility": "gone", "bounds": [0, 500, 10, 510]}]}]}
+# the accessibility nodes of TREE, in the form apksim 0.102.0 answers `nodes` (seen live 22 Dec)
+NODES = ('[0,100,500,200] text="Play" clickable role="TextView" ; [0,300,1080,400] id="sound" text="Sound" role="View" ; '
+         '[10,310,100,390] desc="Icon" role="View"')
+
+
+def screen_of(tree=TREE, nodes=NODES, **more):
+    """A screen whose `ui tree` and `nodes` answer these; other commands answer from more, else ok."""
+    answers = {"ui tree": json.dumps(tree), "nodes": nodes, **more}
+    sent = []
+    return ApksimScreen(lambda c: sent.append(c) or answers.get(c, "settled in 3 ms" if c.startswith("settle") else "ok")), sent
 
 
 def test_the_tree_becomes_nodes():
-    sent = []
-    s = ApksimScreen(lambda c: sent.append(c) or json.dumps(TREE))
+    s, sent = screen_of()
     ns = s.nodes()
-    assert s.size == (1080, 2340) and sent == ["ui tree"]
+    assert s.size == (1080, 2340) and sent == ["ui tree", "nodes"]
     assert [(n.text, n.desc, n.id, n.parent, n.checked) for n in ns] == [
         ("", "", "", -1, None), ("Play", "", "play", 0, None), ("Sound", "", "sound", 0, True), ("", "Icon", "", 2, None)]
 
 
 def test_commands_and_what_is_not_known_yet():
-    sent = []
-    s = ApksimScreen(lambda c: sent.append(c) or ("settled in 3 ms" if c.startswith("settle") else
-                                                  json.dumps(TREE) if c == "ui tree" else
-                                                  "ok, x.Main" if c == "restart" else "ok"))
+    s, sent = screen_of(restart="ok, x.Main")
     s.app = "a"
     s.tap(5, 6)
+    s.tap(7, 8, long=True)  # a still swipe: it opened a long-press menu live
     s.swipe(1, 2, 3, 4, 300)
     s.type("hi there")
     s.key("back")
     s.key("enter")
-    assert sent == ["tap 5 6", "settle 3000 300", "swipe 1 2 3 4 300", "settle 3000 300", "type hi there", "back",
+    assert sent == ["tap 5 6", "settle 3000 300", "swipe 7 8 7 8 1200", "settle 3000 300", "swipe 1 2 3 4 300", "settle 3000 300", "type hi there", "back",
                     "settle 3000 300", "key ENTER", "settle 3000 300"]
-    for call in (lambda: s.tap(1, 2, long=True), lambda: s.launch("a", True, True, {}), lambda: s.launch("a", True, False, {"x": 1}),
+    for call in (lambda: s.launch("a", True, True, {}), lambda: s.launch("a", True, False, {"x": 1}),
                  lambda: s.stop("a"), s.hide_keyboard):
         with pytest.raises(flowrun.Unsupported):
             call()
     s.launch("a", True, False, {})
-    assert sent[-3:] == ["restart", "settle 3000 300", "ui tree"]  # a restart must end on a real window
+    assert sent[-4:] == ["restart", "settle 3000 300", "ui tree", "nodes"]  # a restart must end on a real window
     unset = ApksimScreen(lambda c: "ok")
     for call in (lambda: s.launch("com.other", True, False, {}), lambda: s.launch("a", False, False, {}),
                  lambda: unset.launch("org.other.app", True, False, {})):
@@ -247,8 +254,7 @@ def test_a_restart_that_failed_or_shows_no_window_is_an_error():
 
 
 def test_the_restart_answer_seen_live_counts():
-    tree = json.dumps(TREE)
-    s = ApksimScreen(lambda c: {"restart": "ok, com.example.app.MainActivity", "ui tree": tree}.get(c, "settled in 9 ms"))
+    s, _ = screen_of(restart="ok, com.example.app.MainActivity")
     s.app = "a"
     s.launch("a", True, False, {})
 
@@ -271,3 +277,60 @@ def test_settle_through_a_real_channel(tmp_path):
                 s.settle()
         t.join(5)
         srv.close()
+
+
+def test_the_accessibility_nodes_count_only_in_the_form_seen_live():
+    assert apksim.a11y_items(NODES) == {("text", "Play", (0, 100, 500, 200)): 1, ("text", "Sound", (0, 300, 1080, 400)): 1,
+                                        ("desc", "Icon", (10, 310, 100, 390)): 1}
+    assert apksim.a11y_items("") == {}
+    for line in ('[0,1,2,3] text="a \\"b\\""', '[0,1,2,3] text="a\\b"', "text=\"a\"", "[0,1,2] text=\"a\"",
+                 '[0,1,2,3] Text="a"', '[0,1,2,3] text="a" ;; [0,1,2,3]', "error: no window"):
+        assert apksim.a11y_items(line) is None  # an escape or a form not seen live never agrees
+
+
+def test_a_tree_that_disagrees_with_the_screen_fails_the_read(monkeypatch):
+    monkeypatch.setattr(apksim, "FRESH_S", 0.2)
+    for nodes in (NODES.replace('"Play"', '"Stop"'), NODES.replace("0,100,500,200", "0,150,500,250"),
+                  NODES + ' ; [0,600,90,700] text="New" role="TextView"', NODES.rsplit(" ; ", 1)[0], "not nodes"):
+        with pytest.raises(flowrun.ScreenError, match="does not agree"):
+            screen_of(nodes=nodes)[0].nodes()
+    behind = {**TREE, "windows": [{**TREE["windows"][0], "accessible": False}, {
+        "id": "w1", "accessible": True, "bounds": [0, 0, 1080, 2340], "children": [
+            {"id": "d", "type": "view", "text": "Leave?", "bounds": [0, 900, 1080, 1000]}]}]}
+    ns = screen_of(tree=behind, nodes='[0,900,1080,1000] text="Leave?" role="TextView"')[0].nodes()
+    assert [n.text for n in ns if n.text] == ["Leave?"]  # the window behind a dialog is not read
+
+
+def test_a_stale_tree_never_passes_a_flow(tmp_path, monkeypatch):
+    """Through flowrun and a real socket: `ui tree` keeps an old screen ("Play") while the screen shows "Go"."""
+    monkeypatch.setattr(apksim, "FRESH_S", 0.5)
+    new = NODES.replace('"Play"', '"Go"')
+
+    def serve(srv, answers):
+        c, _ = srv.accept()
+        f = c.makefile("rw", encoding="utf-8", newline="\n")
+        for line in f:
+            f.write(answers.get(line.strip(), "ok") + "\n")
+            f.flush()
+        c.close()
+
+    def flow(body, nodes):
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        t = threading.Thread(target=serve, args=(srv, {"ui tree": json.dumps(TREE), "nodes": nodes}), daemon=True)
+        t.start()
+        ch = Channel(srv.getsockname()[1], timeout=5)
+        path = tmp_path / "f.yaml"
+        path.write_text("appId: com.example.app\n---\n" + body)
+        try:
+            return flowrun.run(ApksimScreen(ch), path, "com.example.app", {}, 30)
+        finally:
+            ch.close()
+            srv.close()
+
+    for body in ('- assertVisible: "Play"\n', '- assertNotVisible: "Go"\n',
+                 '- runFlow:\n    when:\n      visible: "Play"\n    commands:\n      - assertTrue: ${true}\n'):
+        r = flow(body, new)
+        assert not r.ok and not r.unsupported and "does not agree" in r.message, (body, r)
+    assert flow('- assertVisible: "Play"\n', NODES).ok  # the same tree passes once the screen agrees
