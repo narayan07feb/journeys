@@ -53,7 +53,7 @@ TREE = {"activity": "x.Main", "nodes": 5, "display": {"width": 1080, "height": 2
         {"id": "n4", "type": "view", "text": "Hidden", "visibility": "gone", "bounds": [0, 500, 10, 510]}]}]}
 # the accessibility nodes of TREE, in the form apksim 0.102.0 answers `nodes` (seen live 22 Dec)
 NODES = ('[0,100,500,200] text="Play" clickable role="TextView" ; [0,300,1080,400] id="sound" text="Sound" role="View" ; '
-         '[10,310,100,390] desc="Icon" role="View"')
+         '[10,310,100,390] desc="Icon" role="View" ; ')
 
 
 def screen_of(tree=TREE, nodes=NODES, **more):
@@ -283,21 +283,23 @@ def test_the_accessibility_nodes_count_only_in_the_form_seen_live():
     assert apksim.a11y_items(NODES) == {("text", "Play", (0, 100, 500, 200)): 1, ("text", "Sound", (0, 300, 1080, 400)): 1,
                                         ("desc", "Icon", (10, 310, 100, 390)): 1}
     assert apksim.a11y_items("") == {}
-    for line in ('[0,1,2,3] text="a \\"b\\""', '[0,1,2,3] text="a\\b"', "text=\"a\"", "[0,1,2] text=\"a\"",
-                 '[0,1,2,3] Text="a"', '[0,1,2,3] text="a" ;; [0,1,2,3]', "error: no window"):
+    assert apksim.a11y_items('[0,1,2,3] text="a" ; ') == {("text", "a", (0, 1, 2, 3)): 1}
+    for line in ('[0,1,2,3] text="a \\"b\\"" ; ', '[0,1,2,3] text="a\\b" ; ', "text=\"a\" ; ", "[0,1,2] text=\"a\" ; ",
+                 '[0,1,2,3] Text="a" ; ', '[0,1,2,3] text="a" ;; [0,1,2,3] ; ', "error: no window", '[0,1,2,3] text="a"',
+                 '[0,1,2,3] text="a" ;  ; '):
         assert apksim.a11y_items(line) is None  # an escape or a form not seen live never agrees
 
 
 def test_a_tree_that_disagrees_with_the_screen_fails_the_read(monkeypatch):
     monkeypatch.setattr(apksim, "FRESH_S", 0.2)
     for nodes in (NODES.replace('"Play"', '"Stop"'), NODES.replace("0,100,500,200", "0,150,500,250"),
-                  NODES + ' ; [0,600,90,700] text="New" role="TextView"', NODES.rsplit(" ; ", 1)[0], "not nodes"):
+                  NODES + '[0,600,90,700] text="New" role="TextView" ; ', NODES.split(" ; ", 1)[1], "not nodes"):
         with pytest.raises(flowrun.ScreenError, match="does not agree"):
             screen_of(nodes=nodes)[0].nodes()
     behind = {**TREE, "windows": [{**TREE["windows"][0], "accessible": False}, {
         "id": "w1", "accessible": True, "bounds": [0, 0, 1080, 2340], "children": [
             {"id": "d", "type": "view", "text": "Leave?", "bounds": [0, 900, 1080, 1000]}]}]}
-    ns = screen_of(tree=behind, nodes='[0,900,1080,1000] text="Leave?" role="TextView"')[0].nodes()
+    ns = screen_of(tree=behind, nodes='[0,900,1080,1000] text="Leave?" role="TextView" ; ')[0].nodes()
     assert [n.text for n in ns if n.text] == ["Leave?"]  # the window behind a dialog is not read
 
 

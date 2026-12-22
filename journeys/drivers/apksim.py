@@ -119,9 +119,12 @@ A11Y_ITEM = re.compile(r'\[(-?\d+),(-?\d+),(-?\d+),(-?\d+)\]((?: [a-z]+(?:="[^"\
 
 
 def a11y_items(line: str) -> Counter | None:
-    """The `nodes` answer as (text|desc, value, bounds) items; None when any record is not in the form seen live."""
+    """The `nodes` answer as (text|desc, value, bounds) items; None when any record is not in the form seen live.
+    apksim 0.102.0 ends every record with " ; ", the last one too (seen live 22 Dec)."""
     items: Counter = Counter()
-    for rec in line.split(" ; ") if line else []:
+    if line and not line.endswith(" ; "):
+        return None
+    for rec in line[:-3].split(" ; ") if line else []:
         # shortcut: a value with a quote, a backslash or " ; " in it is not in a known form, so the tree never agrees and
         # the read fails; learn the escape from a live answer before allowing it
         m = A11Y_ITEM.fullmatch(rec)
