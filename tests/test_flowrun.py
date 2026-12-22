@@ -1,4 +1,5 @@
 """The flow reader for screens that are not Maestro's: strict about what it cannot do, never a pass by mistake."""
+import re
 import shutil
 import subprocess
 import textwrap
@@ -275,7 +276,20 @@ ESCAPES = [
     ("wasm", "new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])).constructor.name"),
     ("endless loop", "(() => { for (;;) {} })()"),
     ("endless promise jobs", "(() => { const f = () => Promise.resolve().then(f); f(); return 1 })()"),
+    ("thrown value with an endless toString", "(() => { throw {toString() { for (;;) {} }} })()"),
+    ("thrown value with an endless getter", "(() => { throw Object.defineProperty({}, 'message', {get() { for (;;) {} }}) })()"),
+    ("a value with an endless toJSON", "({toJSON() { for (;;) {} }})"),
+    ("a proxy that never answers", "new Proxy({}, {get() { for (;;) {} }, ownKeys() { for (;;) {} }})"),
+    ("a setter on the host's slot", "(() => { Object.defineProperty(globalThis, '__e', {set() { for (;;) {} }}); throw 1 })()"),
+    ("an endless getter on output", "(() => { Object.defineProperty(output, 'y', {get() { for (;;) {} }, enumerable:true}); return 1 })()"),
+    ("Atomics wait", "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)"),
 ]
+
+# What a test must see: the protection itself, not any failure.
+EXPECT = {
+    "require": "ReferenceError", "process": "ReferenceError", "module": "ReferenceError", "global process": "TypeError",
+    "eval": "EvalError", "Function": "EvalError", "wasm": "CompileError|EvalError|WebAssembly", "Atomics wait": "", "thrown value with an endless getter": r"\[object Object\]",  # its getter is never read
+}
 
 
 @pytest.mark.skipif(not HAS_NODE, reason="node is not installed")
@@ -284,6 +298,9 @@ def test_no_way_out_of_the_javascript_context(tmp_path, way, expr):
     r = go(Stand(HOME), flow(tmp_path, f"- launchApp\n- evalScript: ${{output.x = 1}}\n- evalScript: ${{{expr}}}\n"),
            env={"SECRET": "s3cret"})
     assert not r.ok and not r.unsupported and "JavaScript" in r.message, (way, r.message)
+    want = EXPECT.get(way, "EvalError" if "constructor" in way else
+                      "TypeError|ReferenceError|RangeError" if "stack" in way else "time|did not run|Timeout")
+    assert re.search(want, r.message), (way, want, r.message)
 
 
 @pytest.mark.skipif(not HAS_NODE, reason="node is not installed")
@@ -349,3 +366,35 @@ def test_an_endless_while_meets_the_flow_time(tmp_path):
     r = go(Stand(HOME), flow(tmp_path, "- launchApp\n- repeat:\n    while:\n      visible: Play now\n    commands: []\n"),
            timeout=30)
     assert not r.ok and "time is up" in r.message
+
+
+def test_node_runs_with_its_permission_model_and_a_clean_env(tmp_path, monkeypatch):
+    import subprocess as sp
+    seen = {}
+
+    def fake(cmd, **kw):
+        seen.update(cmd=cmd, **kw)
+        return sp.CompletedProcess(cmd, 0, '{"truthy": true, "text": "1", "output": {}}', "")
+    monkeypatch.setattr(flowrun.subprocess, "run", fake)
+    flowrun.Js({"SECRET": "s"}, node="/x/node").run("1 + 1")
+    assert seen["cmd"][1] == "--permission" and "SECRET" not in " ".join(seen["cmd"])
+    assert seen["env"] == {"PATH": "/usr/bin:/bin"} and seen["timeout"] == flowrun.JS_DEADLINE_S
+
+
+@pytest.mark.skipif(not HAS_NODE, reason="node is not installed")
+def test_a_way_out_still_meets_node_permissions():
+    # if the vm were ever left, the process itself may not read files or start programs
+    p = subprocess.run([shutil.which("node"), "--permission", "-e",
+                        "try { require('fs').readFileSync('/etc/hosts') } catch (e) { console.log(e.code) }"
+                        "; try { require('child_process').execSync('true') } catch (e) { console.log(e.code) }"],
+                       capture_output=True, text=True, timeout=20)
+    assert p.stdout.split() == ["ERR_ACCESS_DENIED", "ERR_ACCESS_DENIED"]
+
+
+def test_selectors_of_a_wrong_type_are_unsupported(tmp_path):
+    for body in ["- assertNotVisible:\n    below: [{width: 5}]\n",
+                 "- assertNotVisible:\n    containsChild: [{unknown: 1}]\n",
+                 "- runFlow:\n    when:\n      visible: [{bogus: 1}]\n    commands: [back]\n",
+                 "- assertNotVisible: [Play now]\n", "- tapOn: true\n"]:
+        r = go(Stand(HOME), flow(tmp_path, "- launchApp\n" + body))
+        assert not r.ok and r.unsupported, (body, r.message)

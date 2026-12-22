@@ -65,6 +65,7 @@ def test_the_tree_becomes_nodes():
 def test_commands_and_what_is_not_known_yet():
     sent = []
     s = ApksimScreen(lambda c: sent.append(c) or ("settled in 3 ms" if c.startswith("settle") else
+                                                  json.dumps(TREE) if c == "ui tree" else
                                                   "restarted" if c == "restart" else "ok"))
     s.app = "a"
     s.tap(5, 6)
@@ -79,14 +80,15 @@ def test_commands_and_what_is_not_known_yet():
         with pytest.raises(flowrun.Unsupported):
             call()
     s.launch("a", True, False, {})
-    assert sent[-2:] == ["restart", "settle 3000 300"]
+    assert sent[-3:] == ["restart", "settle 3000 300", "ui tree"]  # a restart must end on a real window
     for call in (lambda: s.launch("com.other", True, False, {}), lambda: s.launch("a", False, False, {})):
         with pytest.raises(flowrun.Unsupported):
             call()
-    for answer in ("Usage: tap <x> <y>", "Error: bad point", "failed: no such key", "maybe"):
+    for answer in ("Usage: tap <x> <y>", "Error: bad point", "failed: no such key", "maybe", "okay", "oklahoma",
+                   "ok: failed"):
         with pytest.raises(flowrun.ScreenError):
             ApksimScreen(lambda c, a=answer: a).tap(1, 2)  # only the known good answer counts
-    for tree in ("{}", '{"windows": []}', "not json"):
+    for tree in ("{}", '{"windows": []}', "not json", '{"windows": [{}]}', '{"windows": [1]}'):
         with pytest.raises(flowrun.ScreenError):
             ApksimScreen(lambda c, t=tree: t).nodes()  # no window is no screen, never an empty one
 
@@ -217,3 +219,17 @@ def test_a_sets_hooks_never_run_on_a_simulator(tmp_path):
     r.pack, r.driver = Pack(), Sim()
     with pytest.raises(DriverError, match="hooks"):
         r.run_all([], "smoke")
+
+
+def test_settle_forgives_only_its_own_timeout():
+    ApksimScreen(lambda c: "error: not settled after 3000 ms").settle()
+    for answer in ("error: not settled because disconnected", "error: app crashed", "settled", "settled in x ms"):
+        with pytest.raises(flowrun.ScreenError):
+            ApksimScreen(lambda c, a=answer: a).settle()
+
+
+def test_a_restart_that_failed_or_shows_no_window_is_an_error():
+    for answers in ({"restart": "error: no activity"}, {"restart": ""}, {"restart": "ok", "ui tree": "{}"}):
+        s = ApksimScreen(lambda c, a=answers: a.get(c, "settled in 1 ms"))
+        with pytest.raises(flowrun.ScreenError):
+            s.launch("", True, False, {})

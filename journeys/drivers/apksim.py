@@ -109,6 +109,9 @@ class Channel:
             pass
 
 
+RESTART_FAILED = ("error", "unknown", "usage", "not found", "no activity", "no window", "no picker", "failed")
+
+
 class ApksimScreen:
     """flowrun's Screen over the control channel. shortcut: the command forms are the ones apksim's own scripts write
     (A34); a form apksim refuses comes back as a ScreenError, so a wrong guess fails the flow, never passes it."""
@@ -117,10 +120,10 @@ class ApksimScreen:
         self.call = call
         self.size = (1080, 2400)  # until the first `ui tree` gives the display
 
-    def ok(self, cmd, *good):
-        """Only one of the command's known good answers counts as done (A34): anything else is an error."""
+    def ok(self, cmd, good: str = "ok"):
+        """Only the command's whole known good answer (a regex) counts as done (A34): anything else is an error."""
         line = self.call(cmd)
-        if not line.startswith(good or ("ok",)):
+        if not re.fullmatch(good, line):
             raise flowrun.ScreenError(f"{cmd.split()[0]}: unexpected answer {line[:120]!r}")
         return line
 
@@ -129,8 +132,8 @@ class ApksimScreen:
             tree = json.loads(self.call("ui tree"))
         except ValueError:
             raise flowrun.ScreenError("ui tree: not a tree") from None
-        if not isinstance(tree, dict) or not tree.get("windows"):  # no window is no screen, never an empty one
-            raise flowrun.ScreenError("ui tree: no window")
+        if not isinstance(tree, dict) or not tree.get("windows") or not all(isinstance(w, dict) for w in tree["windows"]):
+            raise flowrun.ScreenError("ui tree: no window")  # no window is no screen, never an empty one
         out: list[flowrun.Node] = []
 
         def walk(n: dict, parent: int) -> None:
@@ -154,6 +157,8 @@ class ApksimScreen:
             self.size = (int(disp["width"]), int(disp["height"]))
         for w in tree.get("windows") or []:
             walk(w, -1)
+        if not any(n.bounds[2] > n.bounds[0] and n.bounds[3] > n.bounds[1] for n in out):  # a real screen has a root
+            raise flowrun.ScreenError("ui tree: no element with a size")
         return out
 
     def tap(self, x, y, long=False):
@@ -168,9 +173,9 @@ class ApksimScreen:
 
     def settle(self):
         try:  # the app is quiet again; a screen that keeps moving (a card flight) is not an error
-            self.ok("settle 3000 300", "settled")
+            self.ok("settle 3000 300", r"settled in \d+ ms")
         except flowrun.ScreenError as e:
-            if "not settled" not in str(e):
+            if not re.search(r"unexpected answer 'error: not settled after \d", str(e)):  # only the timeout itself
                 raise
 
     def type(self, text):
@@ -192,8 +197,11 @@ class ApksimScreen:
             raise flowrun.Unsupported(f"launchApp {app}: the simulator runs only {self.app}")
         if not stop:
             raise flowrun.Unsupported("launchApp stopApp: false: apksim can only restart the app")
-        self.ok("restart", "restarted", "ok")
+        line = self.call("restart")  # its good answer is not documented: apksim's own failure list, then a real window
+        if not line.strip() or line.lower().startswith(RESTART_FAILED):
+            raise flowrun.ScreenError(f"restart: {line[:120]!r}")
         self.settle()  # the old screen can answer for a moment after a restart
+        self.nodes()
 
     def stop(self, app):
         raise flowrun.Unsupported("stopApp: apksim's stop ends the instance, not only the app")

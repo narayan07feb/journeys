@@ -12,6 +12,7 @@ import json
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -187,8 +188,10 @@ SELECTOR_COMMANDS = {"assertVisible", "assertNotVisible", "tapOn", "longPressOn"
 
 def _bad_selector(sel, at: str, top: bool = False) -> list[str]:
     """Selector keys this reader does not match on, at any depth (below:, above:, containsChild:)."""
-    if not isinstance(sel, dict):
+    if sel is None or isinstance(sel, (str, int, float)) and not isinstance(sel, bool):
         return []
+    if not isinstance(sel, dict):
+        return [f"{at}: a selector of type {type(sel).__name__}"]
     own = KEYS[at.rsplit(": ", 1)[-1]] if top else SELECTOR
     out = [f"{at}.{k}" for k in sel if k not in own]
     for k in ("below", "above", "containsChild"):
@@ -220,11 +223,15 @@ const vm = require('vm'); let s = ''; process.stdin.on('data', d => s += d).on('
     try { box.__r = run(q.expr); r = run("(() => { const v = globalThis.__r; delete globalThis.__r; return JSON.stringify(" +
       "{truthy: !!v, text: v === undefined ? 'undefined' : v === null ? 'null' : typeof v === 'object' ? " +
       "JSON.stringify(v) : String(v), output: globalThis.output}); })()"); }
-    catch (e) { r = run("(e) => JSON.stringify({error: String(e), output: globalThis.output})")(e); }
+    catch (e) { box.__e = e; r = run("(() => { const e = globalThis.__e; delete globalThis.__e; " +
+      "return JSON.stringify({error: String(e), output: globalThis.output}); })()"); }
     out = typeof r === 'string' ? r : JSON.stringify({error: 'no answer'});
-  } catch (e) { out = JSON.stringify({error: 'the script could not run: ' + (e && e.message)}); }
+  } catch (e) { out = JSON.stringify({error: 'the script could not run, or ran past its time'}); }  // reads nothing of e
   process.stdout.write(out); });
 """
+
+
+JS_DEADLINE_S = 5  # the process is killed then, whatever runs: the deadline does not depend on vm's own timeout
 
 
 class Js:
@@ -243,7 +250,8 @@ class Js:
             raise Unsupported("JavaScript in ${...} needs node, and node is not on PATH")
         q = json.dumps({"expr": expr, "env": self.env, "output": self.output, "copied": self.copied})
         try:
-            p = subprocess.run([self.node, "-e", _NODE_JS], input=q, capture_output=True, text=True, timeout=10)
+            p = subprocess.run([self.node, "--permission", "-e", _NODE_JS], input=q, capture_output=True, text=True,
+                               timeout=JS_DEADLINE_S, env={"PATH": "/usr/bin:/bin"}, cwd=tempfile.gettempdir())
             r = json.loads(p.stdout)
         except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as e:
             raise FlowFailed(f"JavaScript ${{{expr}}} did not run: {e}") from None
@@ -573,6 +581,8 @@ class Flow:
         w, h = self.screen.size
         on = [(i, n) for i, n in enumerate(nodes) if n.bounds[2] > 0 and n.bounds[3] > 0 and n.bounds[0] < w and n.bounds[1] < h
               and n.bounds[2] > n.bounds[0] and n.bounds[3] > n.bounds[1]]
+        if isinstance(sel, (list, bool)) or not isinstance(sel, (str, int, float, dict)):
+            raise Unsupported(f"selector of type {type(sel).__name__}")
         s = {"text": sel} if not isinstance(sel, dict) else sel
         if bad := [k for k in s if k not in SELECTOR | {"optional", "point", "retryTapIfNoChange", "repeat"}]:
             raise Unsupported(f"selector key {bad[0]}")
