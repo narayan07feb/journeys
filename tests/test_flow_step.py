@@ -211,17 +211,15 @@ def test_launch_default_only_changes_for_a_journey_with_only_flows(flows):
     assert journey(flows, f, start={"launch": True}).journeys["buy"].launch
     assert journey(flows, f, start={"clear_state": True}).journeys["buy"].launch
     h = {"hook": "note"}
-    assert not journey(flows, h, f).journeys["buy"].launch  # a hook sets up the phone first
-    assert not journey(flows, h, h, f, f, start="auto").journeys["buy"].launch
-    for steps, start in [((h,), None), ((f, h), None), ((f, h, f), None), ((h, f, h), None), ((h, f), "restart"),
-                         ((h, f), "clean"), ((h, f), {}), ((h, f), {"clear_state": False}), ((h, {"see": "Hi"}, f), None)]:
-        j = journey(flows, *steps, **({} if start is None else {"start": start})).journeys["buy"]
-        assert j.launch, (steps, start)  # Journeys starts the app: a hook after a flow, or a start asked for
+    for steps in [(h, f), (f, h), (h,)]:  # with a hook, Journeys starts the app unless told not to
+        assert journey(flows, *steps).journeys["buy"].launch, steps
+    j = journey(flows, h, f, start={"launch": False}).journeys["buy"]
+    assert not j.launch and not j.auto
 
 
-def test_a_hook_before_a_flow_runs_first_with_the_serial_and_no_launch(flows, tmp_path, monkeypatch):
+def test_a_hook_then_a_flow_with_launch_false_runs_in_that_order_and_starts_nothing(flows, tmp_path, monkeypatch):
     (flows / "hooks" / "note.sh").write_text(f'#!/bin/sh\necho "hook $JOURNEYS_SERIAL $JOURNEYS_APP" >> {tmp_path}/order\n')
-    pack = journey(flows, {"hook": "note"}, {"flow": "team/buy.yaml"})
+    pack = journey(flows, {"hook": "note"}, {"flow": "team/buy.yaml"}, start={"launch": False})  # a new install first
     assert pack.errors == []
     d, _ = maestro(tmp_path, monkeypatch, f'echo "maestro $*" >> {tmp_path}/order')
     out, _, _ = run(pack, d, tmp_path, serial="S1")
