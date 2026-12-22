@@ -6,7 +6,6 @@ by a unique owner name, and stops only that one.
 """
 from __future__ import annotations
 
-import dataclasses
 import hashlib
 import json
 import os
@@ -115,39 +114,37 @@ class Channel:
 SETTLE_TIMEOUT = (r"error: not settled after \d+ ms(: a frame is wanted"
                   r"|: a message is due: in \d+ ms, [A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+ [A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+)?")
 # `ui tree` can be older than the screen: seen live on 0.102.0 (22 Dec), an idle screen kept a tree from before its last
-# change, and a new snapshot (a moved rev) kept the old texts. The accessibility nodes (`nodes tree`) showed the screen.
-FRESH_S = 10.0  # how long a tree may take to agree with the accessibility nodes before the read fails
+# change, and a new snapshot (a moved rev) kept the old texts. The accessibility nodes (`nodes tree`) showed the screen,
+# so the elements come from them alone (as Maestro reads the accessibility tree on a phone); `ui tree` gives only the
+# display size.
 LONG_PRESS_MS = 1200  # a still swipe this long opened a long-press menu live (22 Dec); apksim has no long-press command
-A11Y_FLAGS = re.compile(r"(?!.*(.).*\1)[vscdfkK]*")  # the flag letters seen live (22 Dec): k checkable, K checked; d seen live, meaning not known
+A11Y_FLAGS = re.compile(r"(?!.*(.).*\1)[vscdfkK]*")  # the flag letters seen live (22 Dec): v visible, k checkable, K checked; s c d f seen, not used
 A11Y_CLASS = re.compile(r"[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+")
-ROOT = "\x00window"  # the item of a window's own bounds, on both sides
 A11Y_BOUNDS = re.compile(r"(-?\d+),(-?\d+),(-?\d+),(-?\d+)")
 
 
-def a11y_items(answer: str, unseen: list | None = None) -> list | None:
-    """The `nodes tree` answer as (id, text, desc, checked, bounds), one per node that has any of them, in order; None
-    when it is not in the form seen live on 0.102.0 (22 Dec): records "depth TAB class TAB id TAB flags TAB x1,y1,x2,y2
-    TAB text TAB desc TAB", each ended by 0x1E. shortcut: a value with a tab or 0x1E in it breaks the form, so that
-    screen never agrees and its read fails. `unseen` gets the positions of items whose node has no v flag."""
-    if not answer.endswith("\x1e"):  # a screen always has a root node: an empty answer is no evidence
+def a11y_nodes(answer: str) -> list[flowrun.Node] | None:
+    """The `nodes tree` answer as flowrun nodes, in order, with parents from the depths; None when it is not in the form
+    seen live on 0.102.0 (22 Dec): records "depth TAB class TAB id TAB flags TAB x1,y1,x2,y2 TAB text TAB desc TAB",
+    each ended by 0x1E, the first at depth 0. A node without the v flag gets no bounds (not visible). shortcut: a value
+    with a tab or 0x1E in it breaks the form, so that screen's read fails."""
+    if not answer.endswith("\x1e"):  # a screen always has a root node: an empty answer is no screen
         return None
-    items = []
+    out: list[flowrun.Node] = []
+    stack: list[int] = []  # the index of the last node at each depth
     for rec in answer[:-1].split("\x1e"):
         f = rec.split("\t")
-        if (len(f) != 8 or f[7] or not f[0].isdigit() or not A11Y_CLASS.fullmatch(f[1]) or not A11Y_FLAGS.fullmatch(f[3])
-                or ("K" in f[3] and "k" not in f[3]) or not (m := A11Y_BOUNDS.fullmatch(f[4]))):
+        if (len(f) != 8 or f[7] or not f[0].isdigit() or int(f[0]) > len(stack) or not A11Y_CLASS.fullmatch(f[1])
+                or not A11Y_FLAGS.fullmatch(f[3]) or ("K" in f[3] and "k" not in f[3]) or not (m := A11Y_BOUNDS.fullmatch(f[4]))):
             return None
-        if "v" not in f[3] and (f[5] or f[6]):  # live, a node with no v had an id at most (a card in flight)
-            return None
-        b = tuple(int(v) for v in m.groups())
-        if f[0] == "0":  # a window's root: its bounds are the window's (seen live on a dialog too)
-            items.append((ROOT, "", "", None, b))
-        item = (f[2], f[5], f[6], ("K" in f[3]) if "k" in f[3] else None)
-        if item != ("", "", "", None):
-            if "v" not in f[3] and unseen is not None:
-                unseen.append(len(items))
-            items.append(item + (b,))
-    return items
+        depth = int(f[0])
+        del stack[depth:]
+        out.append(flowrun.Node(
+            text=f[5], desc=f[6], id=f[2].rsplit("/", 1)[-1], parent=stack[-1] if stack else -1,
+            bounds=tuple(int(v) for v in m.groups()) if "v" in f[3] else (0, 0, 0, 0),
+            checked=("K" in f[3]) if "k" in f[3] else None))
+        stack.append(len(out) - 1)
+    return out
 
 
 class ApksimScreen:
@@ -157,7 +154,6 @@ class ApksimScreen:
     def __init__(self, call):
         self.call = call
         self.size = (1080, 2400)  # until the first `ui tree` gives the display
-        self.display: tuple[int, int] | None = None
 
     def ok(self, cmd, good: str = "ok"):
         """Only the command's whole known good answer (a regex) counts as done (A34): anything else is an error."""
@@ -166,88 +162,31 @@ class ApksimScreen:
             raise flowrun.ScreenError(f"{cmd.split()[0]}: unexpected answer {line[:120]!r}")
         return line
 
-    # what the accessibility nodes do not confirm: a selector on it is UNSUPPORTED here (review r2: an old parent or
-    # enabled state could pass); hints are not read at all
+    # what the accessibility nodes do not give: a selector on it is UNSUPPORTED here (the enabled state; a parent
+    # match has no live test yet); hints are not read at all
     unverified = frozenset({"containsChild", "enabled"})
 
     def nodes(self) -> list[flowrun.Node]:
-        """The screen's elements, only from a tree that agrees with the accessibility nodes read with it: an old tree
-        could pass a check on a screen that is gone. A tree that does not agree in FRESH_S fails the read."""
-        end = time.monotonic() + FRESH_S
-        while True:
-            out, items, where, size = self._tree()
-            unseen: list = []
-            seen = a11y_items(self.call("nodes tree"), unseen)
-            # review r3/r4: the accessibility nodes give no display size. The first one is trusted only when a whole
-            # window fills it (the app's first screen, seen live); after that it may not change.
-            sized = size == self.display if self.display else (ROOT, "", "", None, (0, 0) + size) in items
-            if seen == items and sized:
-                self.size = self.display = size
-                for i in unseen:  # a node the accessibility tree does not call visible (a card in flight, live)
-                    out[where[i]] = dataclasses.replace(out[where[i]], bounds=(0, 0, 0, 0))
-                return out
-            if time.monotonic() > end:
-                why = "the accessibility nodes are not in a known form" if seen is None else (
-                    f"the display changed from {self.display[0]}x{self.display[1]} to {size[0]}x{size[1]}" if self.display
-                    else f"no window fills the display of {size[0]}x{size[1]}") if seen == items else next(
-                    (f"node {i}: tree {t!r}, screen {a!r}" for i, (t, a) in enumerate(zip(items, seen)) if t != a),
-                    f"{len(items)} nodes in the tree, {len(seen)} on the screen")
-                raise flowrun.ScreenError(f"ui tree: it does not agree with the screen's accessibility nodes in {FRESH_S:.0f} s ({why})")
-            time.sleep(0.3)
-
-    def _tree(self) -> tuple[list[flowrun.Node], list, list, tuple[int, int]]:
+        """The screen's elements, from the accessibility nodes alone: `ui tree` can show a screen that is gone."""
         try:
-            tree = json.loads(self.call("ui tree"))
-        except ValueError:
-            raise flowrun.ScreenError("ui tree: not a tree") from None
-        if not isinstance(tree, dict) or not tree.get("windows") or not all(isinstance(w, dict) for w in tree["windows"]):
-            raise flowrun.ScreenError("ui tree: no window")  # no window is no screen, never an empty one
-        out: list[flowrun.Node] = []
-        items: list = []
-        where: list = []  # the index in out of each item
-
-        def walk(n: dict, parent: int) -> None:
-            sem = n.get("semantics") or {}
-            b = n.get("bounds") or [0, 0, 0, 0]
-            hidden = n.get("visibility") not in (None, "visible") or n.get("placed") is False
-            checked = n.get("checked", sem.get("checked"))
-            if checked is None and sem.get("toggle") in ("On", "Off"):  # a Compose switch, seen live 22 Dec
-                checked = sem["toggle"] == "On"
-            me = len(out)
-            if not hidden:
-                out.append(flowrun.Node(
-                    text=str(n.get("text") or sem.get("text") or ""), desc=str(n.get("desc") or sem.get("desc") or ""),
-                    id=str(n.get("resId") or "").rsplit("/", 1)[-1] or str(sem.get("testTag") or ""),
-                    bounds=tuple(int(x) for x in b[:4]), clickable=bool(n.get("clickable") or sem.get("clickable")),
-                    enabled=n.get("enabled", sem.get("enabled", True)) is not False,
-                    checked=checked if isinstance(checked, bool) else None, parent=parent))
-                item = (str(n.get("resId") or sem.get("testTag") or ""), str(n.get("text") or sem.get("text") or ""),
-                        str(n.get("desc") or sem.get("desc") or ""), out[-1].checked)
-                if item != ("", "", "", None):
-                    items.append(item + (out[-1].bounds,))
-                    where.append(me)
-            for k in n.get("children") or []:
-                walk(k, me if not hidden else parent)
-
-        disp = tree.get("display")
-        try:
+            disp = json.loads(self.call("ui tree")).get("display")
             size = (int(disp["width"]), int(disp["height"]))
-        except (TypeError, KeyError, ValueError):
+        except (ValueError, AttributeError, TypeError, KeyError):
             raise flowrun.ScreenError("ui tree: no display size") from None
         if min(size) <= 0:
             raise flowrun.ScreenError(f"ui tree: a display of {size[0]}x{size[1]}")
-        # only the windows the accessibility nodes come from: one behind a dialog kept old texts live
-        for w in tree["windows"]:
-            if w.get("accessible") is True:
-                b = w.get("bounds")
-                items.append((ROOT, "", "", None, tuple(int(x) for x in b[:4]) if isinstance(b, list) else None))
-                where.append(None)
-                walk(w, -1)
+        out = a11y_nodes(self.call("nodes tree"))
+        if out is None:
+            raise flowrun.ScreenError("nodes tree: not in a known form")
         w, h = size
-        if not any(n.bounds[2] > max(n.bounds[0], 0) and n.bounds[3] > max(n.bounds[1], 0) and n.bounds[0] < w
-                   and n.bounds[1] < h for n in out):  # a real screen has a root on the display
-            raise flowrun.ScreenError("ui tree: no element on the display")
-        return out, items, where, size
+        # review r5: a display size that does not hold every visible node is an old one; a smaller one would hide nodes
+        if bad := next((n for n in out if n.bounds != (0, 0, 0, 0) and not (
+                0 <= n.bounds[0] <= n.bounds[2] <= w and 0 <= n.bounds[1] <= n.bounds[3] <= h)), None):
+            raise flowrun.ScreenError(f"ui tree: a display of {w}x{h} does not hold the visible node at {bad.bounds}")
+        if not any(n.bounds[2] > n.bounds[0] and n.bounds[3] > n.bounds[1] for n in out):  # a real screen shows something
+            raise flowrun.ScreenError("nodes tree: no visible element")
+        self.size = size
+        return out
 
     def tap(self, x, y, long=False):
         self.ok(f"swipe {x} {y} {x} {y} {LONG_PRESS_MS}" if long else f"tap {x} {y}")
