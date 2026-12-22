@@ -187,10 +187,11 @@ class Pack:
         if p.devices.get("animations", "normal") not in ("off", "fast", "normal", "default"):
             errors.append(f"{pf}: devices.animations is off, fast, normal or default, not {p.devices['animations']!r}")
         if "not_covered" in raw:  # missing is not empty: without the list no share of the features can be told
-            p.not_covered = shaped("not_covered", list, "a list of features no journey covers, one line each")
-            if not all(isinstance(x, str) and x.strip() for x in p.not_covered):
-                errors.append(f"{pf}: not_covered is a list of features, one line of text each (quote it)")
-                p.not_covered = [x for x in p.not_covered if isinstance(x, str) and x.strip()]
+            nc = raw["not_covered"]  # a broken list counts as none: a share must never come from half a list
+            if isinstance(nc, list) and all(isinstance(x, str) and x.strip() for x in nc):
+                p.not_covered = nc
+            else:
+                errors.append(f"{pf}: not_covered is a list of features, one line of text each (quote it), not {nc!r}")
         p.app_packages = shaped("app_packages", list, "a list of package names")
         if not all(isinstance(x, str) and _PACKAGE.fullmatch(x) for x in p.app_packages):
             errors.append(f"{pf}: app_packages is a list of package names like com.example.app.web, "

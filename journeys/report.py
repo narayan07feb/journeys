@@ -11,6 +11,7 @@ from .tracker import _journeys, _t
 
 DONE = ("passed", "failed", "unverified")
 TEAM_DRIVERS = tuple(d for d in DRIVERS if d != "fake")
+_SHA = re.compile("[0-9a-fA-F]{64}")
 _NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")  # XML 1.0 has no form for these
 
 
@@ -36,23 +37,28 @@ def proven(pack: str, names, store: Store, not_covered: list | None) -> dict:
     the pack lists as having no journey; None when it lists none, and then no share of the features is told.
     shortcut: one journey counts as one feature, and a journey edited after its pass still counts; when the results
     keep a hash of each journey, drop passes from before its last change."""
-    last, newest = {}, (0.0, None, None)
+    last, newest, untimed = {}, (0.0, None, None), set()
     for r in _runs(store, pack):
         if r.get("driver") not in TEAM_DRIVERS:
             continue
         for j in _journeys(r):
             b, name = j.get("build"), j.get("name")
-            sha = b.get("sha256") if isinstance(b, dict) else None
-            if j.get("status") not in DONE or not isinstance(sha, str) or not sha or not isinstance(name, str):
+            if j.get("status") not in DONE or not isinstance(name, str):
                 continue
+            sha = b.get("sha256") if isinstance(b, dict) else None
+            sha = sha.lower() if isinstance(sha, str) and _SHA.fullmatch(sha) else None  # no sha: no build to prove
             when = _t(j.get("ended")) or _t(r.get("started"))
-            if when >= newest[0]:
+            if not when:  # no order: it may be the newest result, so this journey proves nothing
+                untimed.add(name)
+                continue
+            if when >= newest[0]:  # also a build with no sha: then nothing is proven until a known build runs
                 newest = (when, sha, b)
-            if when >= last.get((name, sha), (0.0, ""))[0]:
+            if sha and when >= last.get((name, sha), (0.0, ""))[0]:
                 last[(name, sha)] = (when, j["status"])
-    passed = sum(last.get((n, newest[1]), (0, ""))[1] == "passed" for n in names)
+    sha = newest[1]
+    passed = sum(bool(sha) and n not in untimed and last.get((n, sha), (0, ""))[1] == "passed" for n in names)
     return {"passed": passed, "journeys": len(names), "not_covered": None if not_covered is None else len(not_covered),
-            "build": build_text(mask(newest[2]))}
+            "build": "" if newest[2] is None else " ".join(x for x in (_xml(build_text(mask(newest[2]))), "" if sha else "with no sha") if x)}
 
 
 def proven_line(c: dict) -> str:

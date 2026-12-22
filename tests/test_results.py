@@ -200,7 +200,7 @@ def test_proven_counts_only_device_passes_on_the_newest_build(tmp_path):
     _run(store, {"name": "a", "status": "passed", "build": new}, {"name": "b", "status": "passed", "build": new},
          driver="maestro", started=3000)
     _run(store, {"name": "b", "status": "failed", "build": new}, driver="maestro", started=4000)  # the last result counts
-    _run(store, {"name": "c", "status": "passed", "build": {**new, "sha256": None}}, driver="maestro", started=5000)
+    _run(store, {"name": "c", "status": "passed", "build": {**new, "sha256": None}}, driver="maestro", started=3500)
     _run(store, {"name": "c", "status": "passed", "build": new}, started=5000)  # no driver named: not counted
     c = proven("p", ["a", "b", "c"], store, ["x", "y"])
     assert c == {"passed": 1, "journeys": 3, "not_covered": 2, "build": "2.0 (2) cdcdcdcdcdcd"}
@@ -208,12 +208,34 @@ def test_proven_counts_only_device_passes_on_the_newest_build(tmp_path):
     assert "share of all features is unknown" in proven_line(proven("p", ["a"], store, None))  # no list is not 100 %
 
 
-@pytest.mark.parametrize("value, error", [(None, False), ([], False), (["Ads"], False), ("Ads", True), ([""], True), ([3], True)])
-def test_not_covered_in_pack_yaml(tmp_path, value, error):
+MISSING = object()
+
+
+@pytest.mark.parametrize("value, ok", [(MISSING, None), ([], []), (["Ads"], ["Ads"]), (None, None), ("Ads", None),
+                                       ([""], None), ([3], None), ([{"Ads": "needs the network"}], None)])
+def test_not_covered_in_pack_yaml(tmp_path, value, ok):
     import yaml
     (tmp_path / "journeys").mkdir()
-    raw = {"name": "p", "app": "com.example.app", **({} if value is None else {"not_covered": value})}
+    raw = {"name": "p", "app": "com.example.app", **({} if value is MISSING else {"not_covered": value})}
     (tmp_path / "pack.yaml").write_text(yaml.safe_dump(raw))
     pack = Pack.load(tmp_path)
-    assert any("not_covered" in e for e in pack.errors) == error
-    assert pack.not_covered == (None if value is None else [x for x in value if isinstance(x, str) and x.strip()] if isinstance(value, list) else [])
+    assert pack.not_covered == ok  # a broken list counts as none, so no share is told from it
+    assert any("not_covered" in e for e in pack.errors) == (ok is None and value is not MISSING)
+
+
+def test_proven_never_rests_on_an_unknown_build_or_time(tmp_path):
+    store = Store(tmp_path)
+    good = {"version_name": "1.0", "version_code": 1, "sha256": SHA.upper()}
+    _run(store, {"name": "a", "status": "passed", "build": good}, driver="maestro", started=1000)
+    assert proven("p", ["a"], store, [])["passed"] == 1  # an upper-case sha is the same build
+    _run(store, {"name": "b", "status": "passed", "build": {"sha256": " "}}, driver="maestro", started=1500)
+    assert proven("p", ["a", "b"], store, [])["passed"] == 0  # not a sha: the newest build is unknown
+    _run(store, {"name": "a", "status": "passed", "build": good}, {"name": "b", "status": "passed", "build": good},
+         driver="maestro", started=2000)
+    assert proven("p", ["a", "b"], store, [])["passed"] == 2
+    _run(store, {"name": "b", "status": "failed", "build": good}, driver="maestro", started=float("nan"))
+    c = proven("p", ["a", "b"], store, [])
+    assert c["passed"] == 1  # a fail with no time may be the newest: b is not proven
+    _run(store, {"name": "a", "status": "passed", "build": {"version_name": "\ud800", "sha256": SHA}},
+         driver="maestro", started=3000)
+    assert proven_line(proven("p", ["a"], store, [])).encode("utf-8")  # an odd name prints
