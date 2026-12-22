@@ -26,6 +26,7 @@ from .base import CommandResult, Driver, DriverError, Element, Screen, kind_of
 MEM_LOG = Path.home() / ".mac-guard" / "mem.tsv"  # the memory guard's readings: "<date> <time>\t<Ok|Warn|Critical>\t..."
 MEM_FRESH_S = 600
 MAX_INSTANCES = 2
+SLOW = 3.0  # the simulator's screens change up to 10 s after a tap that takes 1 s on a phone: waits are 3 times longer
 FIRST_FRAME_S = 120
 CRASH = re.compile(r"FATAL EXCEPTION|ANR in |\bexit \d+:")
 
@@ -273,7 +274,7 @@ class ApksimDriver(Driver):
         return Screen(els, header=f"apksim {self.app}")
 
     def do(self, commands: list) -> CommandResult:
-        f = flowrun.Flow(self._screen(), self.app, {}, self.timeout_s)
+        f = flowrun.Flow(self._screen(), self.app, {}, self.timeout_s, slow=SLOW)
         try:
             for c in commands:
                 f._one(c)
@@ -286,7 +287,7 @@ class ApksimDriver(Driver):
     def run_flow(self, path: Path, env: dict[str, str], timeout_s: int, fill: dict[str, str] | None = None) -> CommandResult:
         if fill:  # the fill points are measured on a phone; this screen is not that phone
             return CommandResult(False, "UNSUPPORTED: fill values are device points, not points on the simulator")
-        r = flowrun.run(self._screen(), path, self.app, env, timeout_s, shots=self.work)
+        r = flowrun.run(self._screen(), path, self.app, env, timeout_s, shots=self.work, slow=SLOW)
         return CommandResult(r.ok, r.message)
 
     def screenshot(self, path: Path) -> Path | None:

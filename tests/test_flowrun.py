@@ -277,3 +277,19 @@ def test_no_node_is_unsupported(tmp_path, monkeypatch):
     monkeypatch.setattr(flowrun.shutil, "which", lambda n: None)
     r = go(Stand(HOME), flow(tmp_path, "- launchApp\n- assertTrue: ${1 == 1}\n"))
     assert not r.ok and r.unsupported and "node" in r.message
+
+
+def test_a_slow_screen_waits_longer_but_still_fails(tmp_path):
+    class Late(Stand):
+        def nodes(self):
+            return super().nodes() if self.clock.t >= 25 else []
+    c = Clock()
+    s = Late(HOME)
+    s.clock = c
+    body = "- launchApp\n- extendedWaitUntil:\n    visible: Play now\n    timeout: 10000\n"
+    assert not run(s, flow(tmp_path, body), APP, {}, 600, clock=c, sleep=c.sleep).ok  # 10 s: too soon
+    c.t = 0
+    assert run(s, flow(tmp_path, body), APP, {}, 600, clock=c, sleep=c.sleep, slow=3).ok  # 30 s
+    c.t = 0
+    r = run(s, flow(tmp_path, body.replace("Play now", "Nowhere")), APP, {}, 600, clock=c, sleep=c.sleep, slow=3)
+    assert not r.ok and "after 30 s" in r.message

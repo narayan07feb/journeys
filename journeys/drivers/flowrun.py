@@ -243,11 +243,12 @@ class Result:
 
 class Flow:
     def __init__(self, screen: Screen, app: str, env: dict[str, str], timeout_s: float, shots: Path | None = None,
-                 clock=time.monotonic, sleep=time.sleep, node: str | None = None):
+                 clock=time.monotonic, sleep=time.sleep, node: str | None = None, slow: float = 1.0):
         self.screen, self.app, self.shots = screen, app, shots
         self.clock, self.sleep = clock, sleep
         self.js = Js(env, node)
-        self.deadline = clock() + timeout_s
+        self.slow = slow  # every wait times this: a simulator is slower than a phone, and its results claim no speed
+        self.deadline = clock() + timeout_s * slow
         self.steps: list[str] = []
 
     # -- the file
@@ -313,17 +314,17 @@ class Flow:
     def _extendedWaitUntil(self, a) -> None:
         if ("visible" in a) == ("notVisible" in a):
             raise Unsupported("extendedWaitUntil needs exactly one of visible and notVisible")
-        t = float(self.js.text(a.get("timeout", LOOKUP_S * 1000))) / 1000
+        t = float(self.js.text(a.get("timeout", LOOKUP_S * 1000))) / 1000 * self.slow
         ok = self._wait(a["visible"], t) if "visible" in a else self._gone(a["notVisible"], t)
         if not ok and not self._optional(a):
-            raise FlowFailed(f"{'not ' if 'visible' in a else 'still '}visible after {t:g} s")
+            raise FlowFailed(f"{'not ' if 'visible' in a else 'still '}visible after {t:.0f} s")
 
     def _assertVisible(self, arg) -> None:
-        if not self._wait(arg, OPTIONAL_S if self._optional(arg) else LOOKUP_S) and not self._optional(arg):
+        if not self._wait(arg, (OPTIONAL_S if self._optional(arg) else LOOKUP_S) * self.slow) and not self._optional(arg):
             raise FlowFailed("not visible")
 
     def _assertNotVisible(self, arg) -> None:
-        if not self._gone(arg, LOOKUP_S) and not self._optional(arg):
+        if not self._gone(arg, LOOKUP_S * self.slow) and not self._optional(arg):
             raise FlowFailed("still visible")
 
     def _tapOn(self, arg, long: bool = False) -> None:
@@ -331,7 +332,7 @@ class Flow:
         if "point" in a:
             x, y = self._point(self.js.text(a["point"]))
         else:
-            n = self._find(arg, OPTIONAL_S if self._optional(arg) else LOOKUP_S)
+            n = self._find(arg, (OPTIONAL_S if self._optional(arg) else LOOKUP_S) * self.slow)
             if n is None:
                 if self._optional(arg):
                     return
@@ -351,7 +352,7 @@ class Flow:
         self._tapOn(arg, long=True)
 
     def _scrollUntilVisible(self, a) -> None:
-        t = float(self.js.text(a.get("timeout", 20000))) / 1000
+        t = float(self.js.text(a.get("timeout", 20000))) / 1000 * self.slow
         d = str(a.get("direction", "DOWN")).upper()
         if d not in ("UP", "DOWN", "LEFT", "RIGHT"):
             raise Unsupported(f"scrollUntilVisible direction {d}")
@@ -366,7 +367,7 @@ class Flow:
             if self.clock() > end:
                 if self._optional(a):
                     return
-                raise FlowFailed(f"not visible after scrolling {d.lower()} for {t:g} s")
+                raise FlowFailed(f"not visible after scrolling {d.lower()} for {t:.0f} s")
             self.screen.swipe(*moves[d], 400)
             self.sleep(POLL_S)
 
@@ -436,7 +437,7 @@ class Flow:
             self.screen.shot(self.shots / (Path(name).name + ".png"))
 
     def _copyTextFrom(self, arg) -> None:
-        n = self._find(arg, LOOKUP_S)
+        n = self._find(arg, LOOKUP_S * self.slow)
         if n is None:
             raise FlowFailed("no element to copy text from")
         self.js.copied = n.text or n.desc or n.hint
@@ -453,7 +454,7 @@ class Flow:
             raise FlowFailed(f"false: {c}")
 
     def _waitForAnimationToEnd(self, a) -> None:
-        end = self.clock() + float((a or {}).get("timeout", 15000)) / 1000
+        end = self.clock() + float((a or {}).get("timeout", 15000)) / 1000 * self.slow
         last = self._tree()
         while self.clock() < end:
             self.sleep(POLL_S)
