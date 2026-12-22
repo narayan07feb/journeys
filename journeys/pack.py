@@ -10,6 +10,7 @@ import yaml
 
 from . import yamlio
 from .actions import QUOTE, ActionError, to_commands, to_selector
+from .drivers.maestro import FILL, FILL_AT, fill_unsure
 from .appmap import KINDS, AppMap, Rule
 from .drivers import DRIVERS
 from .journey import YAML_WORDS, Journey, load_journeys
@@ -339,32 +340,47 @@ class Pack:
             self._check_script("events.check", self.events, events_at)
 
     def _check_flow(self, at: str, arg) -> None:
-        """flow: PATH, or {path, timeout_s, env}: a team's Maestro file, run as it is."""
+        """flow: PATH, or {path, timeout_s, env, fill}: a team's Maestro file, run as it is (fill: written into a copy)."""
         if self.driver and self.driver != "maestro":
             self.errors.append(f"{at}: a flow step runs a Maestro file: it needs driver: maestro, not {self.driver}")
         a = {"path": arg} if isinstance(arg, str) else arg
-        if not isinstance(a, dict) or set(a) - {"path", "timeout_s", "env"} or not isinstance(a.get("path"), str):
-            self.errors.append(f"{at}: flow is a path, or {{path: ..., timeout_s: ..., env: {{...}}}}, not "
+        if not isinstance(a, dict) or set(a) - {"path", "timeout_s", "env", "fill"} or not isinstance(a.get("path"), str):
+            self.errors.append(f"{at}: flow is a path, or {{path: ..., timeout_s: ..., env: {{...}}, fill: {{...}}}}, not "
                                + (f"a map of {', '.join(map(str, a))}" if isinstance(a, dict) else repr(arg)))
             return
-        t, env = a.get("timeout_s", 1), a.get("env", {})
+        t, env, fill = a.get("timeout_s", 1), a.get("env", {}), a.get("fill", {})
         if type(t) is not int or t < 1:
             self.errors.append(f"{at}: flow timeout_s is a whole number of seconds from 1, not {t!r}")
         bad = [str(k) for k, v in env.items() if not (isinstance(k, str) and re.fullmatch(r"[A-Za-z_]\w*", k)
                                                       and isinstance(v, str))] if isinstance(env, dict) else ["it"]
         if bad:  # names only: another value may be a secret
             self.errors.append(f"{at}: flow env is a map of NAME: \"text\": {', '.join(bad)} is not; {QUOTE}")
+        bad = [str(k) for k, v in fill.items() if not (isinstance(k, str) and re.fullmatch(r"[A-Za-z_]\w*", k)
+                                                       and isinstance(v, str) and re.fullmatch(FILL, v))
+               ] if isinstance(fill, dict) else ["it"]
+        if bad:
+            self.errors.append(f"{at}: flow fill is a map of NAME: \"whole number\" or \"x,y\" (a point in pixels), "
+                               f"written here, not ${{...}}: {', '.join(bad)} is not")
+        fill = fill if isinstance(fill, dict) else {}
+        if both := sorted(set(map(str, fill)) & set(map(str, env if isinstance(env, dict) else {}))):
+            self.errors.append(f"{at}: flow {', '.join(both)} is in env and in fill: keep it in one")
         f = self.root / a["path"]
         if not f.is_file():
             self.errors.append(f"{at}: flow {a['path']} is not a file (paths start at the pack folder)")
             return
         try:
-            head = next(iter(yaml.safe_load_all(f.read_text(encoding="utf-8"))), None)
+            text = f.read_text(encoding="utf-8")
+            head = next(iter(yaml.safe_load_all(text)), None)
         except (OSError, ValueError, yaml.YAMLError) as e:
             mark = getattr(e, "problem_mark", None)  # never the YAML error's own text: it quotes the file
             self.errors.append(f"{at}: flow {a['path']} cannot be read: " + (
                 f"not valid YAML at line {mark.line + 1}" if mark else type(e).__name__))
             return
+        if gone := [str(k) for k in fill if k not in {m[2] for m in FILL_AT.finditer(text)}]:
+            self.errors.append(f"{at}: flow {a['path']} has no line `key: ${{NAME}}` for fill {', '.join(gone)}")
+        if unsure := fill_unsure(text, {str(k) for k in fill} - set(gone)):
+            self.errors.append(f"{at}: flow {a['path']}: fill {', '.join(unsure)} is also on a line YAML does not read as "
+                               "a plain `key: ${NAME}` value, or the file does not parse: fill only such lines")
         app = head.get("appId") if isinstance(head, dict) else None
         if isinstance(app, str) and "${" not in app and app not in (self.app, *self.app_packages):
             self.errors.append(f"{at}: flow {a['path']} is for {app}, the pack is for {self.app}: its crashes "

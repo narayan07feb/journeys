@@ -215,6 +215,7 @@ name: checkout-flow
 steps:
   - flow: ../app/.maestro/checkout.yaml     # the path starts at the pack folder
   # or: - flow: {path: ../app/.maestro/checkout.yaml, timeout_s: 900, env: {USER: "${SHOP_USER}"}}
+  # or: - flow: {path: ../app/.maestro/drag.yaml, fill: {FROM: "120, 640", TO: "380, 640", COUNT: "3"}}
 ```
 
 `flow` runs the file with `maestro test` where it is, so its runFlow files, scripts and launch arguments work. It
@@ -222,6 +223,14 @@ needs `driver: maestro`. Put a secret in the pack's `env:` and pass it as `${NAM
 `env` values reach Maestro with `-e` (they show in this computer's process list while
 the flow runs). `timeout_s` is 600 when not given. A journey with only flow steps does not launch the app first
 (`start: restart` or `start: clean` does). Journeys does not heal inside a flow, and cannot export or sync such a journey.
+
+Maestro reads some values while it parses the file, before `-e` values are known: a swipe's `start` and `end` in
+pixels, and a launch argument (from `-e` it is always text, never a number). For those, use `fill`: each line of
+the file whose whole value is `${NAME}` (`start: ${FROM}`, `count: ${COUNT}`) gets the value, in a hidden copy
+next to the file (`.<name>.journeys-*.yaml`, removed after the run), and Maestro runs the copy. The key is a plain
+name. A `${NAME}` anywhere else (in quotes, in a script, `\${NAME}`) stays as written; a `key: ${NAME}` line inside
+quoted or block text is refused. A fill value is a quoted whole number or point `x,y` in pixels, written in the journey (not `${...}`).
+It is written to disk: put no secret in fill. Only the file itself is filled, not the files it runs with `runFlow`. The copy needs a folder Journeys can write to.
 
 ### Crashes and ANRs
 
