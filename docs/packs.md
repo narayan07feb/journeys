@@ -211,8 +211,9 @@ installed APK. A part that cannot be read is null (the sha of an app in split AP
 is what is proven: the journeys that passed on a device on the newest build, of all features (the journeys plus the
 `not_covered` list). Only maestro, speedrun or appium runs count, never the fake driver, and only on the build with the
 newest result, told by its SHA-256 (64 hex digits): while the newest result is on a build with no sha (an app in split
-APKs) nothing counts, and once a newer build has a result the older passes stop counting. A journey with a result that has
-no time does not count. One journey counts as one feature, and a journey edited after its pass still counts. Without a
+APKs) nothing counts. A pass counts only when it is later than every result on any other build: once a newer build has a
+result, the older passes stop counting, also when the old build runs again on a second phone. A result with no time makes
+its journey not count, and on another build it makes nothing count. One journey counts as one feature, and a journey edited after its pass still counts. Without a
 `not_covered` key, or with a broken one (a validate error), the share of all features is not told. `journeys results
 --junit FILE` writes the newest run (not a tap-all) for CI: `failed` is a failure, `unverified` or never finished an error.
 

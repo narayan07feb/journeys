@@ -200,7 +200,7 @@ def test_proven_counts_only_device_passes_on_the_newest_build(tmp_path):
     _run(store, {"name": "a", "status": "passed", "build": new}, {"name": "b", "status": "passed", "build": new},
          driver="maestro", started=3000)
     _run(store, {"name": "b", "status": "failed", "build": new}, driver="maestro", started=4000)  # the last result counts
-    _run(store, {"name": "c", "status": "passed", "build": {**new, "sha256": None}}, driver="maestro", started=3500)
+    _run(store, {"name": "c", "status": "passed", "build": {**new, "sha256": None}}, driver="maestro", started=1800)
     _run(store, {"name": "c", "status": "passed", "build": new}, started=5000)  # no driver named: not counted
     c = proven("p", ["a", "b", "c"], store, ["x", "y"])
     assert c == {"passed": 1, "journeys": 3, "not_covered": 2, "build": "2.0 (2) cdcdcdcdcdcd"}
@@ -239,3 +239,18 @@ def test_proven_never_rests_on_an_unknown_build_or_time(tmp_path):
     _run(store, {"name": "a", "status": "passed", "build": {"version_name": "\ud800", "sha256": SHA}},
          driver="maestro", started=3000)
     assert proven_line(proven("p", ["a"], store, [])).encode("utf-8")  # an odd name prints
+
+
+def test_an_old_build_that_comes_back_or_an_untimed_build_proves_nothing_old(tmp_path):
+    store = Store(tmp_path)
+    old, new = ({"version_name": "1", "version_code": 1, "sha256": h} for h in (SHA, "cd" * 32))
+    _run(store, {"name": "a", "status": "passed", "build": old}, {"name": "b", "status": "passed", "build": old},
+         driver="maestro", started=1000)
+    _run(store, {"name": "a", "status": "failed", "build": new}, driver="maestro", started=2000)
+    _run(store, {"name": "b", "status": "passed", "build": old}, driver="maestro", started=3000)  # a second phone
+    assert proven("p", ["a", "b"], store, [])["passed"] == 1  # only b, which passed after build new ran
+    _run(store, {"name": "c", "status": "failed", "build": new}, driver="maestro", started=None)
+    assert proven("p", ["a", "b"], store, [])["passed"] == 0  # an untimed result on another build may be the newest
+    _run(store, {"name": "d", "status": "passed", "build": {**old, "version_name": "1\nproven: 9 of 9"}},
+         driver="maestro", started=4000)
+    assert "\n" not in proven_line(proven("p", ["d"], store, []))
