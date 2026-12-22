@@ -449,7 +449,7 @@ def test_a_crash_of_the_apps_webview_helper_is_the_apps_crash(tmp_path):
     d, logs = lava(tmp_path, started(29693, HELPER, f"{APP}/org.chromium.content.app.SandboxedProcessService1:29635_0"), crash)
     log = d.app_errors(1700000000.0, {APP})
     assert "helper process" in log and "FATAL EXCEPTION" in log and "another app" not in log
-    logs["events"] += started(29693, "com.other", "com.other/.Main")  # the pid is another process now
+    logs["crash"] = crash.replace(f"Process: {HELPER}", "Process: com.other")  # the pid's line names another process
     assert d.app_errors(1700000000.0, {APP}) == ""
 
 
@@ -485,27 +485,50 @@ def test_the_stack_comes_from_the_dropbox_when_the_log_lost_it(tmp_path):
     assert "theirs" not in log and "yesterday" not in log
 
 
-def test_a_dropbox_that_cannot_be_read_keeps_the_crash(tmp_path):
-    d, _ = lava(tmp_path, f"1700000001.000  990  1 I am_crash: [3677,0,{APP},0,E,x,A.java,1]\n")
+def test_a_dropbox_that_cannot_be_read_keeps_the_crash_and_what_was_found(tmp_path):
+    entry = (f"Process: {APP}\nPID: 3677\nTimestamp: 2023-11-15 03:43:21.017+0530\n\njava.lang.RuntimeException: mine\n")
+    d, _ = lava(tmp_path, f"1700000001.000  990  1 I am_crash: [3677,0,{APP},0,E,x,A.java,1]\n", box={"data_app_crash": entry})
     real = d._adb
-    d._adb = lambda *a, **k: (_ for _ in ()).throw(DriverError("no answer in 60 s")) if "dropbox" in a else real(*a, **k)
+    d._adb = lambda *a, **k: (_ for _ in ()).throw(DriverError("no answer")) if "data_app_anr" in a else real(*a, **k)
     log = d.app_errors(1700000000.0, {APP})
-    assert "am_crash" in log and "dropbox could not be read" in log
+    assert "am_crash" in log and "RuntimeException: mine" in log and "data_app_anr could not be read" in log
 
 
-def test_a_helper_crash_is_judged_by_who_had_the_pid_at_that_time(tmp_path):
-    ours, other = f"{APP}/x.S", "com.other/.Main"
-    line = "1700000002.000 29693 29693 E AndroidRuntime: FATAL x\n"
-    d, logs = lava(tmp_path, started(29693, HELPER, ours) + started(29693, "com.other", other).replace("1650000000", "1700000005"), line)
-    assert "helper process" in d.app_errors(1700000000.0, {APP})  # it crashed, then the pid went to another process
-    logs["events"] = "1600000000.000  1  1 I am_proc_start: [0]\n" + started(29693, HELPER, ours).replace("1650000000", "1700000005")
-    assert d.app_errors(1700000000.0, {APP}) == ""  # the line came before the helper had the pid
+@pytest.mark.parametrize("process, at, why", [
+    (f"{APP}:worker", "2023-11-15 03:43:21.017", "another process of the app with the pid"),
+    (APP, "2023-11-15 03:43:19.500", "half a second before the start"),
+    (APP, "2023-11-15 03:43:21.123456789", "a time that cannot be read"),
+])
+def test_a_dropbox_entry_must_be_that_process_since_the_start(tmp_path, process, at, why):
+    entry = f"Process: {process}\nPID: 3677\nTimestamp: {at}+0530\n\njava.lang.RuntimeException: wrong\n"
+    d, _ = lava(tmp_path, f"1700000000.500  990  1 I am_crash: [3677,0,{APP},0,E,x,A.java,1]\n", box={"data_app_crash": entry})
+    log = d.app_errors(1700000000.0, {APP})
+    assert "am_crash" in log and "wrong" not in log, why
+
+
+def test_a_helper_record_is_only_its_own_lines(tmp_path):
+    crash = (f"1700000002.000 29693 29693 E AndroidRuntime: Process: {HELPER}, PID: 29693\n"
+             "1700000002.000 29693 29693 E AndroidRuntime: at helper.Frame\n"
+             "1700000008.000 29693 29693 E AndroidRuntime: Process: com.other, PID: 29693\n"  # the pid went on to another app
+             "1700000008.000 29693 29693 E AndroidRuntime: at their.Secret\n")
+    d, _ = lava(tmp_path, started(29693, HELPER, f"{APP}/x.S"), crash)
+    log = d.app_errors(1700000000.0, {APP})
+    assert "helper.Frame" in log and "their.Secret" not in log
+
+
+def test_a_native_helper_crash_is_found_by_its_dump(tmp_path):
+    crash = (f"1700000003.000 31000 31000 F DEBUG   : pid: 29693, tid: 29693, name: ervice1  >>> {HELPER} <<<\n"
+             "1700000003.000 31000 31000 F DEBUG   : signal 5 (SIGTRAP)\n")
+    d, _ = lava(tmp_path, started(29693, HELPER, f"{APP}/x.S"), crash)
+    log = d.app_errors(1700000000.0, {APP})
+    assert "helper process" in log and "SIGTRAP" in log
 
 
 def test_a_crash_log_that_cannot_be_read_with_a_helper_running_is_not_a_pass(tmp_path):
-    d, _ = lava(tmp_path, started(29693, HELPER, f"{APP}/x.S"), "not a log\n")
-    with pytest.raises(DriverError, match="crash log has a line that cannot be read"):
-        d.app_errors(1700000000.0, {APP})
+    for text in ("not a log\n", "1700000001.284 unreadable\n"):
+        d, _ = lava(tmp_path, started(29693, HELPER, f"{APP}/x.S"), text)
+        with pytest.raises(DriverError, match="crash log has a line that cannot be read"):
+            d.app_errors(1700000000.0, {APP})
 
 
 def test_a_native_stack_in_the_log_needs_no_dropbox(tmp_path):

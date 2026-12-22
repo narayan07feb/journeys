@@ -12,7 +12,7 @@ from ..results import mask
 from .base import Driver, DriverError, focused_package
 
 
-_STAMP = re.compile(r"\s*(\d+\.\d+)\s")  # logcat -v epoch
+_STAMP = re.compile(r"\s*(\d+\.\d+)\s+\d+\s+\d+\s+[VDIWEFAS]\s")  # logcat -v threadtime -v epoch: time pid tid level
 # am_crash: [pid, user, process, flags, ...], am_anr: [user, pid, package, flags, ...]; logcat prints the tag's
 # number when it has no name for it.
 _EVENT = re.compile(r"\s(?:(am_crash|\[30039\])|am_anr|\[30008\])\s*:\s*(.*)")
@@ -22,7 +22,7 @@ _START = re.compile(r"\s(?:am_proc_start|\[30014\])\s*:\s*\[(.*)\]")
 
 
 def _pid(line: str) -> str:
-    return (line.split() + ["", ""])[1]  # logcat -v threadtime -v epoch: time, pid, tid, ...
+    return line.split()[1]  # a row of _log_rows: time, pid, tid, ...
 
 
 def same_build(adb: list[str], app: str, apk: Path, cwd: Path) -> bool:
@@ -106,16 +106,14 @@ class AdbDriver(Driver):
 
     def app_errors(self, since: float, packages: set[str]) -> str:
         """Android writes am_crash (Java and native) and am_anr to the events log. A crash of a helper process the
-        app started (a WebView renderer) writes none: its lines in the crash log count, found by its pid."""
+        app started (a WebView renderer) writes none: crash log lines that name that helper count."""
         rows = self._log_rows("events")
-        hits, pids, cut, record = [], set(), False, None
-        starts: dict[str, list[tuple[float, str | None]]] = {}  # pid -> (time, the app's helper or None), in order
+        hits, pids, procs, cut, record, helpers = [], set(), {}, False, None, set()
         for t, ln in rows:
             if s := _START.search(ln):  # all of the log: the helper may have started before the journey
                 f = [x.strip() for x in s.group(1).split(",")]
-                if len(f) >= 6:
-                    ours = f[5].strip("{} ").split("/")[0] in packages and f[3].split(":")[0] not in packages
-                    starts.setdefault(f[1], []).append((t, f[3] if ours else None))
+                if len(f) >= 6 and f[5].strip("{} ").split("/")[0] in packages and f[3].split(":")[0] not in packages:
+                    helpers.add(f[3])  # shortcut: a start record the log cut is not read; its helper's crash is missed
                 continue
             m = _EVENT.search(ln) if t >= since else None
             if not m:
@@ -128,9 +126,10 @@ class AdbDriver(Driver):
                 cut = True
             elif fields[2].split(":")[0] in packages:  # pkg:process is the app too
                 hits.append(ln.strip())
-                pids.add(fields[0 if m.group(1) else 1])
-        helpers = {name for st in starts.values() for _, name in st if name}
-        crash, error = [], None
+                pid = fields[0 if m.group(1) else 1]
+                pids.add(pid)
+                procs[pid] = fields[2]
+        crash, error, helper_lines = [], None, []
         if hits or helpers:
             try:
                 crash = [(t, ln) for t, ln in self._log_rows("crash") if t >= since]
@@ -138,18 +137,20 @@ class AdbDriver(Driver):
                 if not hits:
                     raise  # a helper may have crashed: cannot tell
                 error = e
-        for t, ln in crash:  # a pid's line is the helper's when its last start before the line was the helper's
-            pid = _pid(ln)
-            name = next((n for st, n in reversed(starts.get(pid, [])) if st <= t), None)
-            if name and pid not in pids:
-                hits.append(f"crash of the app's helper process {name} (pid {pid}), no am_crash")
-                pids.add(pid)
+        for t, ln in crash:  # a Java crash names its process, a native one its dump: `>>> name <<<`
+            name = next((h for h in helpers if f"Process: {h}, PID:" in ln or f">>> {h} <<<" in ln), None)
+            if name:  # the record: the lines of that process at that very time
+                key = (_pid(ln), ln.split()[0])
+                hits.append(f"crash of the app's helper process {name}, no am_crash")
+                helper_lines += [x for _, x in crash if (_pid(x), x.split()[0]) == key and x not in helper_lines]
         if hits:
-            trace = f"({error})" if error else self._trace([ln for _, ln in crash], pids, packages | helpers)
+            trace = f"({error})" if error else "\n".join(
+                [self._trace([ln for _, ln in crash], pids, packages)] + helper_lines)
             # a native stack is logged by a dump process that names the pid
-            if missing := {p for p in pids if p not in {_pid(ln) for ln in trace.splitlines()} and f"pid: {p}," not in trace}:
-                trace += self._dropbox(missing, since, packages, helpers)  # this device cut those lines
-            return mask("\n".join(hits))[:2000] + "\n" + mask(trace)[:6000]  # masked before the cut
+            if missing := {p for p in pids if p not in {_pid(ln) for ln in trace.splitlines() if ln.strip()[:1].isdigit()}
+                           and f"pid: {p}," not in trace}:
+                trace += self._dropbox({p: procs[p] for p in missing}, since)  # this device cut those lines
+            return mask("\n".join(dict.fromkeys(hits)))[:2000] + "\n" + mask(trace)[:6000]  # masked before the cut
         if cut:
             raise DriverError("the events log has a crash record that cannot be read")
         if not rows or rows[0][0] > since:
@@ -166,25 +167,29 @@ class AdbDriver(Driver):
         return "\n".join(ln for pid, lines in by_pid.items() for ln in lines if pid in pids or any(
             f">>> {p}{end}" in x for x in lines for p in packages for end in (" ", ":")))
 
-    def _dropbox(self, pids: set[str], since: float, packages: set[str], helpers: set[str]) -> str:
-        """The stack Android kept in its dropbox for these pids, when the device cut their lines from the crash log:
-        only an entry of the app or its helper, with that pid, written since the journey started."""
+    def _dropbox(self, procs: dict[str, str], since: float) -> str:
+        """The stack Android kept in its dropbox for these crashed processes (pid -> process), when the device cut
+        their lines from the crash log: only an entry with that pid and that process, written since the start."""
         out = []
         for tag in ("data_app_crash", "data_app_native_crash", "data_app_anr"):
             try:
                 p = self._adb("shell", "dumpsys", "dropbox", "--print", tag)  # read-only
-            except DriverError as e:  # the crash itself is certain
-                return f"\n(the dropbox could not be read: {e})"
+            except DriverError as e:  # the crash itself is certain; keep what was found
+                out.append(f"(the dropbox's {tag} could not be read: {e})")
+                continue
             if p.returncode != 0:
                 continue
             for e in re.split(r"^=+\s*$", p.stdout.decode(errors="replace").replace("\r", ""), flags=re.M):
                 pid = re.search(r"^PID: (\d+)\s*$", e, re.M)
                 proc = re.search(r"^Process: (\S+)\s*$", e, re.M)
-                stamp = re.search(r"^Timestamp: (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+[+-]\d{4})\s*$", e, re.M)
-                if not (pid and proc and stamp) or pid.group(1) not in pids or not (
-                        proc.group(1) in helpers or proc.group(1).split(":")[0] in packages):
+                stamp = re.search(r"^Timestamp: (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{1,6}[+-]\d{4})\s*$", e, re.M)
+                if not (pid and proc and stamp) or procs.get(pid.group(1)) != proc.group(1):
                     continue
-                if datetime.strptime(stamp.group(1), "%Y-%m-%d %H:%M:%S.%f%z").timestamp() >= since - 1:
+                try:
+                    at = datetime.strptime(stamp.group(1), "%Y-%m-%d %H:%M:%S.%f%z").timestamp()
+                except ValueError:
+                    continue
+                if at >= since:
                     out.append(f"(from the dropbox, {tag})\n" + e.strip())
         return "\n" + "\n".join(out) if out else ""
 
