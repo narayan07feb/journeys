@@ -309,7 +309,8 @@ def test_the_accessibility_nodes_count_only_in_the_form_seen_live():
                    rec(0, "a.V", "", "v", "0,1,2,3", "a")[:-2] + "\x1e", "error: no window", "[0,1,2,3] text=\"a\" ; ",
                    rec(0, "", "", "v", "0,1,2,3", "a"), rec(0, "a.V", "", "garbage", "0,1,2,3", "a"), rec(0, "V", "", "v", "0,1,2,3", "a"),
                    rec(0, "a.V", "", "vv", "0,1,2,3", "a"), rec(0, "a.V", "", "Kv", "0,1,2,3", "a"),
-                   rec(1, "a.V", "", "v", "0,1,2,3"), rec(0, "a.V", "", "v", "0,1,2,3") + rec(2, "a.V", "", "v", "0,1,2,3")):
+                   rec(1, "a.V", "", "v", "0,1,2,3"), rec(0, "a.V", "", "v", "0,1,2,3") + rec(2, "a.V", "", "v", "0,1,2,3"),
+                   rec("\u00b2", "a.V", "", "v", "0,1,2,3")):
         assert apksim.a11y_nodes(answer) is None, answer  # a form not seen live is no screen
         with pytest.raises(flowrun.ScreenError, match="not in a known form"):
             screen_of(nodes=answer)[0].nodes()
@@ -396,3 +397,24 @@ def test_settle_errors_never_pass():
     s.call = raising
     with pytest.raises(flowrun.ScreenError, match="unexpected answer"):
         s.settle()
+
+
+def test_review_r6_ids_display_and_early_timeouts():
+    ns = apksim.a11y_nodes(rec(0, "a.F", "", "v", "0,0,9,9") + rec(1, "a.V", "com.example.app:id/play", "v", "0,0,4,9")
+                           + rec(1, "a.V", "other/play", "v", "4,0,9,9"))
+    assert [n.id for n in ns] == ["", "play", "other/play"]  # only the package prefix of a resource id goes
+    with pytest.raises(flowrun.ScreenError, match="no window fills the display"):  # an old larger display
+        screen_of(tree={**TREE, "display": {"width": 2000, "height": 2340}})[0].nodes()
+    with pytest.raises(flowrun.ScreenError, match="no window fills the display"):  # the first screen is a dialog
+        screen_of(nodes=rec(0, "a.F", "", "v", "0,48,1080,2000") + rec(1, "a.V", "", "v", "0,100,90,200", "OK"))[0].nodes()
+    s, _ = screen_of()
+    s.nodes()
+    s.call = lambda c: json.dumps({**TREE, "display": {"width": 1080, "height": 2400}}) if c == "ui tree" else NODES
+    with pytest.raises(flowrun.ScreenError, match="the display changed"):
+        s.nodes()
+    s.call = lambda c: json.dumps(TREE) if c == "ui tree" else rec(0, "a.F", "", "v", "0,48,1080,2000") + rec(1, "a.V", "", "v", "0,100,90,200", "OK")
+    assert [n.text for n in s.nodes() if n.text] == ["OK"]  # a dialog later is fine
+    for line, ok in (("error: not settled after 3001 ms: a frame is wanted", True),
+                     ("error: not settled after 1 ms: a message is due: in 1 ms, a.b c.d", False),
+                     ("error: not settled after 2999 ms", False)):
+        assert apksim.settle_timed_out(line) is ok, line

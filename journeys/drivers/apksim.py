@@ -111,7 +111,7 @@ class Channel:
 
 # the timeout's reasons seen live on 0.102.0: a frame is wanted (22 Dec), a main-thread message due next (22 Dec 19:39,
 # "a message is due: in 1 ms, <class> <method>")
-SETTLE_TIMEOUT = (r"error: not settled after \d+ ms(: a frame is wanted"
+SETTLE_TIMEOUT = (r"error: not settled after (\d+) ms(: a frame is wanted"
                   r"|: a message is due: in \d+ ms, [A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+ [A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+)?")
 # `ui tree` can be older than the screen: seen live on 0.102.0 (22 Dec), an idle screen kept a tree from before its last
 # change, and a new snapshot (a moved rev) kept the old texts. The accessibility nodes (`nodes tree`) showed the screen,
@@ -123,24 +123,30 @@ A11Y_CLASS = re.compile(r"[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+")
 A11Y_BOUNDS = re.compile(r"(-?\d+),(-?\d+),(-?\d+),(-?\d+)")
 
 
+def settle_timed_out(line: str) -> bool:
+    """The whole timeout answer of `settle 3000 300`, after the full 3000 ms (review r6: an early one is not forgiven)."""
+    return bool((m := re.fullmatch(SETTLE_TIMEOUT, line)) and int(m.group(1)) >= 3000)
+
+
 def a11y_nodes(answer: str) -> list[flowrun.Node] | None:
     """The `nodes tree` answer as flowrun nodes, in order, with parents from the depths; None when it is not in the form
     seen live on 0.102.0 (22 Dec): records "depth TAB class TAB id TAB flags TAB x1,y1,x2,y2 TAB text TAB desc TAB",
-    each ended by 0x1E, the first at depth 0. A node without the v flag gets no bounds (not visible). shortcut: a value
-    with a tab or 0x1E in it breaks the form, so that screen's read fails."""
+    each ended by 0x1E, the first at depth 0. A node without the v flag gets no bounds (not visible). shortcut: apksim does not
+    escape a tab or 0x1E in a text; most such texts break the form and fail the read, but a text built as whole records
+    would read as nodes (review r6). The apps under test are our own; upgrade if apksim gets an escaped form."""
     if not answer.endswith("\x1e"):  # a screen always has a root node: an empty answer is no screen
         return None
     out: list[flowrun.Node] = []
     stack: list[int] = []  # the index of the last node at each depth
     for rec in answer[:-1].split("\x1e"):
         f = rec.split("\t")
-        if (len(f) != 8 or f[7] or not f[0].isdigit() or int(f[0]) > len(stack) or not A11Y_CLASS.fullmatch(f[1])
+        if (len(f) != 8 or f[7] or not (f[0].isascii() and f[0].isdigit()) or int(f[0]) > len(stack) or not A11Y_CLASS.fullmatch(f[1])
                 or not A11Y_FLAGS.fullmatch(f[3]) or ("K" in f[3] and "k" not in f[3]) or not (m := A11Y_BOUNDS.fullmatch(f[4]))):
             return None
         depth = int(f[0])
         del stack[depth:]
         out.append(flowrun.Node(
-            text=f[5], desc=f[6], id=f[2].rsplit("/", 1)[-1], parent=stack[-1] if stack else -1,
+            text=f[5], desc=f[6], id=re.sub(r"^[A-Za-z_][\w.]*:id/", "", f[2]), parent=stack[-1] if stack else -1,  # an id without its package
             bounds=tuple(int(v) for v in m.groups()) if "v" in f[3] else (0, 0, 0, 0),
             checked=("K" in f[3]) if "k" in f[3] else None))
         stack.append(len(out) - 1)
@@ -154,6 +160,7 @@ class ApksimScreen:
     def __init__(self, call):
         self.call = call
         self.size = (1080, 2400)  # until the first `ui tree` gives the display
+        self.display: tuple[int, int] | None = None
 
     def ok(self, cmd, good: str = "ok"):
         """Only the command's whole known good answer (a regex) counts as done (A34): anything else is an error."""
@@ -185,6 +192,15 @@ class ApksimScreen:
             raise flowrun.ScreenError(f"ui tree: a display of {w}x{h} does not hold the visible node at {bad.bounds}")
         if not any(n.bounds[2] > n.bounds[0] and n.bounds[3] > n.bounds[1] for n in out):  # a real screen shows something
             raise flowrun.ScreenError("nodes tree: no visible element")
+        # review r6: a larger old display would aim point taps wrong. It is trusted once, when the first screen's
+        # largest window fills it (the app's first screen, seen live), and may not change after.
+        if self.display is None:
+            roots = [n.bounds for n in out if n.parent == -1 and n.bounds != (0, 0, 0, 0)]
+            if max(roots, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), default=None) != (0, 0) + size:
+                raise flowrun.ScreenError(f"ui tree: no window fills the display of {w}x{h} on the first screen")
+            self.display = size
+        elif size != self.display:
+            raise flowrun.ScreenError(f"ui tree: the display changed from {self.display[0]}x{self.display[1]} to {w}x{h}")
         self.size = size
         return out
 
@@ -201,10 +217,10 @@ class ApksimScreen:
         whole, with a reason seen live on 0.102.0 (22 Dec) is forgiven: any other answer fails."""
         try:
             line = self.call("settle 3000 300")
-            ok = re.fullmatch(r"settled in \d+ ms", line) or re.fullmatch(SETTLE_TIMEOUT, line)
+            ok = re.fullmatch(r"settled in \d+ ms", line) or settle_timed_out(line)
         except flowrun.ScreenError as e:
             line = str(e)  # the Channel raises on an "error: ..." line, whole
-            ok = re.fullmatch(SETTLE_TIMEOUT, line)
+            ok = settle_timed_out(line)
         if not ok:
             raise flowrun.ScreenError(f"settle: unexpected answer {line[:120]!r}")
 
