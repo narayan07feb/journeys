@@ -251,3 +251,23 @@ def test_the_restart_answer_seen_live_counts():
     s = ApksimScreen(lambda c: {"restart": "ok, com.example.app.MainActivity", "ui tree": tree}.get(c, "settled in 9 ms"))
     s.app = "a"
     s.launch("a", True, False, {})
+
+
+def test_settle_through_a_real_channel(tmp_path):
+    """The Channel raises on an "error: ..." line itself: the settle timeout must be forgiven in that shape too."""
+    for line, forgiven in (("error: not settled after 3023 ms: a frame is wanted", True),
+                           ("error: not settled after 3000 ms", True),
+                           ("error: not settled after 3000 ms: app crashed", False), ("error: app crashed", False)):
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        t = threading.Thread(target=lambda: (lambda c: (c.recv(100), c.sendall((line + "\n").encode()), c.close()))(srv.accept()[0]))
+        t.start()
+        s = ApksimScreen(Channel(srv.getsockname()[1]))
+        if forgiven:
+            s.settle()
+        else:
+            with pytest.raises(flowrun.ScreenError):
+                s.settle()
+        t.join(5)
+        srv.close()

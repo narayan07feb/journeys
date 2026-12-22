@@ -109,6 +109,9 @@ class Channel:
             pass
 
 
+SETTLE_TIMEOUT = r"error: not settled after \d+ ms(: a frame is wanted)?"
+
+
 class ApksimScreen:
     """flowrun's Screen over the control channel. shortcut: the command forms are the ones apksim's own scripts write
     (A34); a form apksim refuses comes back as a ScreenError, so a wrong guess fails the flow, never passes it."""
@@ -179,7 +182,8 @@ class ApksimScreen:
             self.ok("settle 3000 300", r"settled in \d+ ms")
         except flowrun.ScreenError as e:
             # only the timeout itself, whole, with the one reason seen live on 0.102.0 (22 Dec); any other reason fails
-            if not re.fullmatch(r"settle: unexpected answer 'error: not settled after \d+ ms(: a frame is wanted)?'", str(e)):
+            # the Channel raises on the bare "error: ..." line; ok() wraps any other answer: both shapes, whole
+            if not any(re.fullmatch(f, str(e)) for f in (SETTLE_TIMEOUT, f"settle: unexpected answer '{SETTLE_TIMEOUT}'")):
                 raise
 
     def type(self, text):
