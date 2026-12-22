@@ -54,7 +54,7 @@ def test_a_run_then_its_table_and_junit_file(pack_dir, tmp_path, capsys):
     assert run["journeys"][0]["build"] == FAKE
     assert _cli(pack_dir, tmp_path, "results") == 0
     table = capsys.readouterr().out.splitlines()
-    assert table[0].split() == ["JOURNEY", "LAST", "RESULT", "BUILD", "DATE"]
+    assert table[0].split() == ["JOURNEY", "LAST", "RESULT", "BUILD", "SIMULATOR", "DATE"]
     *table, last = table
     assert len(table) == 1 + len(Pack.load(pack_dir).journeys) and any("never run" in ln for ln in table)
     assert last.startswith("proven: 0 of ") and "on no device build yet" in last  # a fake pass proves nothing
@@ -98,9 +98,9 @@ def test_the_table_shows_the_last_finished_result(tmp_path):
     _run(store, {"name": "a", "status": "failed"}, started=4000, pack="another pack")
     _run(store, {"name": "a", "status": "failed"}, started=5000, pack=None)
     assert coverage("p", ["c", "b", "a"], store) == [
-        {"journey": "a", "result": "unverified", "build": "2.0 (7) abababababab", "time": 2000.0},
-        {"journey": "b", "result": "passed", "build": "", "time": 1000.0},  # a run from before builds were kept
-        {"journey": "c", "result": "never run", "build": "", "time": 0.0}]
+        {"journey": "a", "result": "unverified", "build": "2.0 (7) abababababab", "time": 2000.0, "simulator": "-"},
+        {"journey": "b", "result": "passed", "build": "", "time": 1000.0, "simulator": "-"},  # from before builds were kept
+        {"journey": "c", "result": "never run", "build": "", "time": 0.0, "simulator": "-"}]
 
 
 def test_of_two_overlapping_runs_the_one_that_ended_last_counts(tmp_path):
@@ -152,7 +152,8 @@ def test_old_records_are_masked_and_odd_numbers_do_not_stop_a_report(tmp_path):
     run = _run(store, {"name": "a", "status": "failed", "message": "typed hunter22", "failure": fid, "steps": [{"ms": 10**400}],
                        "build": {"version_name": "0123456789hunter22"}}, status="failed", started=10**400, ended=1)
     set_secrets(["hunter22"])
-    assert coverage("p", ["a"], store)[0] == {"journey": "a", "result": "failed", "build": "0123456789•••", "time": 0.0}
+    assert coverage("p", ["a"], store)[0] == {"journey": "a", "result": "failed", "build": "0123456789•••", "time": 0.0,
+                                                "simulator": "-"}
     odd = {"version_name": {"name": "hunter22"}, "version_code": "x", "sha256": 5}
     _run(store, {"name": "b", "status": "passed", "build": odd},
          {"name": "c", "status": "passed", "build": {"version_name": "\ud800"}}, started=5)
@@ -254,3 +255,16 @@ def test_an_old_build_that_comes_back_or_an_untimed_build_proves_nothing_old(tmp
     _run(store, {"name": "d", "status": "passed", "build": {**old, "version_name": "1\nproven: 9 of 9"}},
          driver="maestro", started=4000)
     assert "\n" not in proven_line(proven("p", ["d"], store, []))
+
+
+def test_a_simulator_pass_has_its_own_column_and_is_never_device_proof(tmp_path):
+    from journeys.drivers import DEVICE_DRIVERS
+    assert "apksim" not in DEVICE_DRIVERS and "fake" not in DEVICE_DRIVERS
+    store = Store(tmp_path)
+    b = {"version_name": "1", "version_code": 1, "sha256": SHA}
+    _run(store, {"name": "a", "status": "failed", "build": b}, driver="maestro", started=1000)
+    _run(store, {"name": "a", "status": "passed", "build": b}, {"name": "b", "status": "passed", "build": b},
+         driver="apksim", started=2000)
+    rows = coverage("p", ["a", "b"], store)
+    assert [(r["result"], r["simulator"]) for r in rows] == [("failed", "passed"), ("never run", "passed")]
+    assert proven("p", ["a", "b"], store, [])["passed"] == 0

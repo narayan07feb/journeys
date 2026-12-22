@@ -207,9 +207,9 @@ that very file (same SHA-256). It runs every other step, and installs when it ca
 Each result also has the app's `build`, read at the journey's start: `version_name`, `version_code` and the `sha256` of the
 installed APK. A part that cannot be read is null (the sha of an app in split APKs always is); it never fails a journey.
 
-`journeys results` lists every journey of the pack with its last finished result, the build and the date. Its last line
+`journeys results` lists every journey of the pack with its last finished result, the build and the date; the apksim simulator's last result has its own SIMULATOR column and is never the journey's last result. Its last line
 is what is proven: the journeys that passed on a device on the newest build, of all features (the journeys plus the
-`not_covered` list). Only maestro, speedrun or appium runs count, never the fake driver, and only on the build with the
+`not_covered` list). Only maestro, speedrun or appium runs count, never the fake driver or apksim, and only on the build with the
 newest result, told by its SHA-256 (64 hex digits): while the newest result is on a build with no sha (an app in split
 APKs) nothing counts. A pass counts only when it is later than every result on any other build: once a newer build has a
 result, the older passes stop counting, also when the old build runs again on a second phone. A result with no time makes

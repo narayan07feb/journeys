@@ -9,6 +9,7 @@ with the tool it already uses:
 | `maestro` | `maestro` on PATH | Each step runs as a Maestro flow. |
 | `speedrun` | `journeys setup` | Upstream [Speedrun](https://github.com/hubastard/speedrun); fast; changes some device state (docs/packs.md). |
 | `appium` | the team's Appium server (UiAutomator2) | Journeys talks W3C WebDriver to it (`JOURNEYS_APPIUM_URL`, default `http://127.0.0.1:4723`; add the server's base path, e.g. `/wd/hub`, if it has one); starts only on a device the pack allows to change: a session installs Appium's helper apps, sets the hidden API policy (Android 9+), on a phone allows mock location for its settings app (left on after the session) and unlocks the device. |
+| `apksim` | `apksim` on PATH, `node` for `${...}` | A simulator on this computer, not a device: `run --apk APP.apk` starts its own headless instance (no network, no adb) and runs the pack's Maestro flow files with Journeys' own strict reader. A command or option it cannot do is UNSUPPORTED, never a pass. Its results have their own SIMULATOR column and never count as proven on a device. No hooks, no `fill` points, no launch arguments or clearState (apksim has no form for them). It starts only while the memory guard's latest reading (`~/.mac-guard/mem.tsv`) is Ok and fewer than 2 apksim instances run. |
 | `fake` | nothing | A small model of the app, for tests without a device. |
 
 Journeys has no device driver of its own: every feature (journeys, detours, explore, tap-all,

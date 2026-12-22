@@ -656,11 +656,11 @@ def test_another_driver_is_refused_before_anything_runs(flows, tmp_path, monkeyp
     from journeys import droidlite
     journey(flows, {"flow": "team/buy.yaml"})
     assert cli(flows, "run", "buy", "--driver", "fake") == 2
-    assert "needs the maestro driver, not fake" in capsys.readouterr().err and not (flows / "s" / "runs").exists()
+    assert "needs the maestro or apksim driver, not fake" in capsys.readouterr().err and not (flows / "s" / "runs").exists()
     for k, v in {"PACK": flows, "DRIVER": "fake", "STATE": tmp_path / "st"}.items():
         monkeypatch.setenv(f"JOURNEYS_{k}", str(v))
     assert droidlite.main(["run", "buy"]) == 1
-    assert "needs the maestro driver" in capsys.readouterr().out and not (tmp_path / "st" / "runs").exists()
+    assert "needs the maestro or apksim driver" in capsys.readouterr().out and not (tmp_path / "st" / "runs").exists()
 
 
 def test_flow_output_is_masked_before_it_is_cut_and_env_values_are_not_recorded(flows, tmp_path, monkeypatch):
