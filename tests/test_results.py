@@ -7,7 +7,7 @@ from journeys.cli import main
 from journeys.drivers.base import DriverError
 from journeys.drivers.fake import FakeDriver
 from journeys.pack import Pack
-from journeys.report import coverage, junit, last_run
+from journeys.report import coverage, junit, last_run, proven, proven_line
 from journeys.results import Store, mask, set_secrets
 from journeys.runner import Runner
 from phone_sim import Phone, hooked
@@ -55,7 +55,9 @@ def test_a_run_then_its_table_and_junit_file(pack_dir, tmp_path, capsys):
     assert _cli(pack_dir, tmp_path, "results") == 0
     table = capsys.readouterr().out.splitlines()
     assert table[0].split() == ["JOURNEY", "LAST", "RESULT", "BUILD", "DATE"]
+    *table, last = table
     assert len(table) == 1 + len(Pack.load(pack_dir).journeys) and any("never run" in ln for ln in table)
+    assert last.startswith("proven: 0 of ") and "on no device build yet" in last  # a fake pass proves nothing
     (row,) = [ln for ln in table if ln.startswith(f"{name} ")]
     assert run["journeys"][0]["status"] in row and "fake" in row
     assert _cli(pack_dir, tmp_path, "results", "--junit", str(out)) == 0
@@ -183,3 +185,72 @@ def test_a_part_of_the_build_that_cannot_be_read_leaves_the_rest(tmp_path, monke
     monkeypatch.setattr(d, "_adb", slow)
     for error in (DriverError("timed out"), ValueError("embedded null byte")):
         assert d.build() == {"version_name": "1.2 beta", "version_code": 34, "sha256": None}
+
+
+def test_proven_counts_only_device_passes_on_the_newest_build(tmp_path):
+    store = Store(tmp_path)
+    old, new = ({"version_name": v, "version_code": c, "sha256": h} for v, c, h in (("1.0", 1, SHA), ("2.0", 2, "cd" * 32)))
+    _run(store, {"name": "a", "status": "passed", "build": old}, {"name": "b", "status": "passed", "build": old},
+         driver="maestro", started=1000)
+    _run(store, {"name": "a", "status": "passed", "build": FAKE}, {"name": "f", "status": "passed", "build": new},
+         driver="fake", started=1500)  # a fake run proves nothing, also with a sha
+    assert proven("p", ["a", "b", "c"], store, ["x"]) == {"passed": 2, "journeys": 3, "not_covered": 1, "build": "1.0 (1) abababababab"}
+    _run(store, {"name": "c", "status": "failed", "build": new}, driver="appium", started=2000)
+    assert proven("p", ["a", "b", "c"], store, ["x"])["passed"] == 0  # a newer build: the old passes stop counting
+    _run(store, {"name": "a", "status": "passed", "build": new}, {"name": "b", "status": "passed", "build": new},
+         driver="maestro", started=3000)
+    _run(store, {"name": "b", "status": "failed", "build": new}, driver="maestro", started=4000)  # the last result counts
+    _run(store, {"name": "c", "status": "passed", "build": {**new, "sha256": None}}, driver="maestro", started=1800)
+    _run(store, {"name": "c", "status": "passed", "build": new}, started=5000)  # no driver named: not counted
+    c = proven("p", ["a", "b", "c"], store, ["x", "y"])
+    assert c == {"passed": 1, "journeys": 3, "not_covered": 2, "build": "2.0 (2) cdcdcdcdcdcd"}
+    assert proven_line(c) == "proven: 1 of 5 features (20 %) passed on a device on build 2.0 (2) cdcdcdcdcdcd; 3 have a journey, 2 none (not_covered)"
+    assert "share of all features is unknown" in proven_line(proven("p", ["a"], store, None))  # no list is not 100 %
+
+
+MISSING = object()
+
+
+@pytest.mark.parametrize("value, ok", [(MISSING, None), ([], []), (["Ads"], ["Ads"]), (None, None), ("Ads", None),
+                                       ([""], None), ([3], None), ([{"Ads": "needs the network"}], None)])
+def test_not_covered_in_pack_yaml(tmp_path, value, ok):
+    import yaml
+    (tmp_path / "journeys").mkdir()
+    raw = {"name": "p", "app": "com.example.app", **({} if value is MISSING else {"not_covered": value})}
+    (tmp_path / "pack.yaml").write_text(yaml.safe_dump(raw))
+    pack = Pack.load(tmp_path)
+    assert pack.not_covered == ok  # a broken list counts as none, so no share is told from it
+    assert any("not_covered" in e for e in pack.errors) == (ok is None and value is not MISSING)
+
+
+def test_proven_never_rests_on_an_unknown_build_or_time(tmp_path):
+    store = Store(tmp_path)
+    good = {"version_name": "1.0", "version_code": 1, "sha256": SHA.upper()}
+    _run(store, {"name": "a", "status": "passed", "build": good}, driver="maestro", started=1000)
+    assert proven("p", ["a"], store, [])["passed"] == 1  # an upper-case sha is the same build
+    _run(store, {"name": "b", "status": "passed", "build": {"sha256": " "}}, driver="maestro", started=1500)
+    assert proven("p", ["a", "b"], store, [])["passed"] == 0  # not a sha: the newest build is unknown
+    _run(store, {"name": "a", "status": "passed", "build": good}, {"name": "b", "status": "passed", "build": good},
+         driver="maestro", started=2000)
+    assert proven("p", ["a", "b"], store, [])["passed"] == 2
+    _run(store, {"name": "b", "status": "failed", "build": good}, driver="maestro", started=float("nan"))
+    c = proven("p", ["a", "b"], store, [])
+    assert c["passed"] == 1  # a fail with no time may be the newest: b is not proven
+    _run(store, {"name": "a", "status": "passed", "build": {"version_name": "\ud800", "sha256": SHA}},
+         driver="maestro", started=3000)
+    assert proven_line(proven("p", ["a"], store, [])).encode("utf-8")  # an odd name prints
+
+
+def test_an_old_build_that_comes_back_or_an_untimed_build_proves_nothing_old(tmp_path):
+    store = Store(tmp_path)
+    old, new = ({"version_name": "1", "version_code": 1, "sha256": h} for h in (SHA, "cd" * 32))
+    _run(store, {"name": "a", "status": "passed", "build": old}, {"name": "b", "status": "passed", "build": old},
+         driver="maestro", started=1000)
+    _run(store, {"name": "a", "status": "failed", "build": new}, driver="maestro", started=2000)
+    _run(store, {"name": "b", "status": "passed", "build": old}, driver="maestro", started=3000)  # a second phone
+    assert proven("p", ["a", "b"], store, [])["passed"] == 1  # only b, which passed after build new ran
+    _run(store, {"name": "c", "status": "failed", "build": new}, driver="maestro", started=None)
+    assert proven("p", ["a", "b"], store, [])["passed"] == 0  # an untimed result on another build may be the newest
+    _run(store, {"name": "d", "status": "passed", "build": {**old, "version_name": "1\nproven: 9 of 9"}},
+         driver="maestro", started=4000)
+    assert "\n" not in proven_line(proven("p", ["d"], store, []))

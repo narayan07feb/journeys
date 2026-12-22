@@ -5,10 +5,13 @@ import re
 import time
 import xml.etree.ElementTree as ET
 
+from .drivers import DRIVERS
 from .results import Store, build_text, mask
 from .tracker import _journeys, _t
 
 DONE = ("passed", "failed", "unverified")
+TEAM_DRIVERS = tuple(d for d in DRIVERS if d != "fake")
+_SHA = re.compile("[0-9a-fA-F]{64}")
 _NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")  # XML 1.0 has no form for these
 
 
@@ -26,6 +29,52 @@ def coverage(pack: str, names, store: Store) -> list[dict]:
             if j.get("status") in DONE and isinstance(name, str) and when >= last.get(name, {"time": 0})["time"]:
                 last[name] = {"result": j["status"], "build": _xml(build_text(mask(j.get("build")))), "time": when}
     return [{"journey": n, **last.get(n, {"result": "never run", "build": "", "time": 0.0})} for n in sorted(names)]
+
+
+def proven(pack: str, names, store: Store, not_covered: list | None) -> dict:
+    """How much is proven: journeys whose last result on the newest build a team driver ran (never the fake one) is
+    passed. A build counts only by its SHA-256, so "covered" never means only "written". `not_covered`: the features
+    the pack lists as having no journey; None when it lists none, and then no share of the features is told.
+    shortcut: one journey counts as one feature, and a journey edited after its pass still counts; when the results
+    keep a hash of each journey, drop passes from before its last change."""
+    seen, untimed = [], []
+    for r in _runs(store, pack):
+        if r.get("driver") not in TEAM_DRIVERS:
+            continue
+        for j in _journeys(r):
+            b, name = j.get("build"), j.get("name")
+            if j.get("status") not in DONE or not isinstance(name, str):
+                continue
+            sha = b.get("sha256") if isinstance(b, dict) else None
+            sha = sha.lower() if isinstance(sha, str) and _SHA.fullmatch(sha) else None  # no sha: no build to prove
+            when = _t(j.get("ended")) or _t(r.get("started"))
+            (seen if when else untimed).append((when, sha, name, j["status"], b))
+    newest = max(seen, key=lambda x: x[0], default=(0.0, None, None, None, None))
+    sha = newest[1]
+    # A pass proves the newest build only when it is later than every result on any other build: an old build that
+    # comes back (a second phone) must not bring its old passes back. An untimed result may be the newest of all.
+    other = max((w for w, h, *_ in seen if h != sha), default=0.0)
+    last = {}
+    for w, h, name, status, _ in sorted(seen, key=lambda x: x[0]):
+        if h == sha:
+            last[name] = (w, status)
+    blocked = {name for _, h, name, *_ in untimed}
+    passed = 0 if not sha or any(h != sha for _, h, *_ in untimed) else sum(
+        n not in blocked and last.get(n, (0, ""))[1] == "passed" and last[n][0] > other for n in names)
+    text = " ".join(_xml(build_text(mask(newest[4]))).split())  # one line: a name must not print a line of its own
+    return {"passed": passed, "journeys": len(names), "not_covered": None if not_covered is None else len(not_covered),
+            "build": " ".join(x for x in (text, "" if sha or not seen else "with no sha") if x)}
+
+
+def proven_line(c: dict) -> str:
+    on = f"on build {c['build']}" if c["build"] else "on no device build yet"
+    if c["not_covered"] is None:
+        return (f"proven: {c['passed']} of {c['journeys']} journeys passed on a device {on}; the share of all features "
+                f"is unknown: pack.yaml has no valid not_covered list")
+    total = c["journeys"] + c["not_covered"]
+    pct = f" ({100 * c['passed'] // total} %)" if total else ""
+    return (f"proven: {c['passed']} of {total} features{pct} passed on a device {on}; "
+            f"{c['journeys']} have a journey, {c['not_covered']} none (not_covered)")
 
 
 def coverage_table(rows: list[dict]) -> str:
