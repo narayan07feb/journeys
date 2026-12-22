@@ -114,27 +114,31 @@ class Channel:
 # "a message is due: in 1 ms, <class> <method>")
 SETTLE_TIMEOUT = r"error: not settled after \d+ ms(: a frame is wanted|: a message is due: in \d+ ms, [\w.$]+ [\w.$]+)?"
 # `ui tree` can be older than the screen: seen live on 0.102.0 (22 Dec), an idle screen kept a tree from before its last
-# change, and a new snapshot (a moved rev) kept the old texts. The accessibility nodes (`nodes`) showed the screen.
+# change, and a new snapshot (a moved rev) kept the old texts. The accessibility nodes (`nodes tree`) showed the screen.
 FRESH_S = 10.0  # how long a tree may take to agree with the accessibility nodes before the read fails
 LONG_PRESS_MS = 1200  # a still swipe this long opened a long-press menu live (22 Dec); apksim has no long-press command
-A11Y_ITEM = re.compile(r'\[(-?\d+),(-?\d+),(-?\d+),(-?\d+)\]((?: [a-z]+(?:="[^"\\]*")?)*)')
+A11Y_FLAGS = re.compile(r"[a-zA-Z]*")
+A11Y_BOUNDS = re.compile(r"(-?\d+),(-?\d+),(-?\d+),(-?\d+)")
 
 
-def a11y_items(line: str) -> Counter | None:
-    """The `nodes` answer as (text|desc, value, bounds) items; None when any record is not in the form seen live.
-    apksim 0.102.0 ends every record with " ; ", the last one too (seen live 22 Dec)."""
-    items: Counter = Counter()
-    if line and not line.endswith(" ; "):
+def a11y_items(answer: str) -> Counter | None:
+    """The `nodes tree` answer as (text|desc|id|checked, value, bounds) items; None when it is not in the form seen live
+    on 0.102.0 (22 Dec): records "depth TAB class TAB id TAB flags TAB x1,y1,x2,y2 TAB text TAB desc TAB", each ended by
+    0x1E; flag k is checkable, K checked. shortcut: a value with a tab or 0x1E in it breaks the form, so that screen
+    never agrees and its read fails."""
+    if answer and not answer.endswith("\x1e"):
         return None
-    for rec in line[:-3].split(" ; ") if line else []:
-        # shortcut: a value with a quote, a backslash or " ; " in it is not in a known form, so the tree never agrees and
-        # the read fails; learn the escape from a live answer before allowing it
-        m = A11Y_ITEM.fullmatch(rec)
-        if not m:
+    items: Counter = Counter()
+    for rec in answer[:-1].split("\x1e") if answer else []:
+        f = rec.split("\t")
+        if len(f) != 8 or f[7] or not f[0].isdigit() or not A11Y_FLAGS.fullmatch(f[3]) or not (m := A11Y_BOUNDS.fullmatch(f[4])):
             return None
-        b = tuple(int(v) for v in m.groups()[:4])
-        for k, v in re.findall(r' (text|desc)="([^"]*)"', m.group(5)):
-            items[(k, v, b)] += 1
+        b = tuple(int(v) for v in m.groups())
+        for k, v in (("id", f[2]), ("text", f[5]), ("desc", f[6])):
+            if v:
+                items[(k, v, b)] += 1
+        if "k" in f[3]:
+            items[("checked", "K" in f[3], b)] += 1
     return items
 
 
@@ -159,7 +163,7 @@ class ApksimScreen:
         end = time.monotonic() + FRESH_S
         while True:
             out, items = self._tree()
-            if a11y_items(self.call("nodes")) == items:
+            if a11y_items(self.call("nodes tree")) == items:
                 return out
             if time.monotonic() > end:
                 raise flowrun.ScreenError(f"ui tree: it does not agree with the screen's accessibility nodes in {FRESH_S:.0f} s")
@@ -180,6 +184,8 @@ class ApksimScreen:
             b = n.get("bounds") or [0, 0, 0, 0]
             hidden = n.get("visibility") not in (None, "visible") or n.get("placed") is False
             checked = n.get("checked", sem.get("checked"))
+            if checked is None and sem.get("toggle") in ("On", "Off"):  # a Compose switch, seen live 22 Dec
+                checked = sem["toggle"] == "On"
             me = len(out)
             if not hidden:
                 out.append(flowrun.Node(
@@ -188,9 +194,10 @@ class ApksimScreen:
                     bounds=tuple(int(x) for x in b[:4]), clickable=bool(n.get("clickable") or sem.get("clickable")),
                     enabled=n.get("enabled", sem.get("enabled", True)) is not False,
                     checked=checked if isinstance(checked, bool) else None, parent=parent))
-                for k in ("text", "desc"):
-                    if v := n.get(k) or sem.get(k):
-                        items[(k, str(v), out[-1].bounds)] += 1
+                for k, v in (("id", n.get("resId") or sem.get("testTag")), ("text", n.get("text") or sem.get("text")),
+                             ("desc", n.get("desc") or sem.get("desc")), ("checked", checked if isinstance(checked, bool) else None)):
+                    if v is not None and v != "":
+                        items[(k, v if k == "checked" else str(v), out[-1].bounds)] += 1
             for k in n.get("children") or []:
                 walk(k, me if not hidden else parent)
 
