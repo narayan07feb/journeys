@@ -1,0 +1,278 @@
+"""The flow reader for screens that are not Maestro's: strict about what it cannot do, never a pass by mistake."""
+import shutil
+import subprocess
+import textwrap
+
+import pytest
+
+from journeys.drivers import flowrun
+from journeys.drivers.flowrun import Node, Result, ScreenError, run, unsupported
+
+APP = "com.example.app"
+HAS_NODE = shutil.which("node") is not None
+
+
+def node(text="", y=100, **kw):
+    return Node(text=text, bounds=kw.pop("bounds", (0, y, 200, y + 50)), **kw)
+
+
+class Stand:
+    """A stand-in screen: named screens of nodes, and taps that go from one screen to another."""
+    size = (1000, 2000)
+
+    def __init__(self, screens: dict, start="home", taps=None, scroll_to=None):
+        self.screens, self.now, self.taps = screens, None, taps or {}
+        self.start, self.scroll_to = start, scroll_to or {}
+        self.log, self.typed, self.shots = [], [], []
+
+    def nodes(self):
+        return list(self.screens.get(self.now, [])) if self.now else []
+
+    def tap(self, x, y, long=False):
+        self.log.append(("long" if long else "tap", x, y))
+        for n in self.nodes():
+            l, t, r, b = n.bounds
+            if l <= x < r and t <= y < b and (self.now, n.text) in self.taps:
+                self.now = self.taps[(self.now, n.text)]
+                return
+
+    def swipe(self, x1, y1, x2, y2, ms):
+        self.log.append(("swipe", x1, y1, x2, y2))
+        if self.now in self.scroll_to:
+            self.now = self.scroll_to[self.now]
+
+    def type(self, text):
+        self.typed.append(text)
+
+    def key(self, name):
+        self.log.append(("key", name))
+
+    def hide_keyboard(self):
+        self.log.append(("hide",))
+
+    def launch(self, app, stop, clear, arguments):
+        self.log.append(("launch", app, stop, clear, dict(arguments)))
+        self.now = self.start
+
+    def stop(self, app):
+        self.now = None
+
+    def shot(self, path):
+        self.shots.append(path.name)
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+def flow(tmp_path, body: str, name="f.yaml", head=f"appId: {APP}\n") -> object:
+    p = tmp_path / name
+    p.write_text(head + "---\n" + textwrap.dedent(body))
+    return p
+
+
+def go(screen, path, env=None, timeout=600, **kw) -> Result:
+    c = Clock()
+    return run(screen, path, APP, env or {}, timeout, clock=c, sleep=c.sleep, **kw)
+
+
+HOME = {"home": [node("Play now", 100, clickable=True), node("How to play", 200)],
+        "table": [node("Your turn", 300), node("Draw", 400, clickable=True)]}
+
+
+def test_a_flow_runs_and_a_planted_fault_fails(tmp_path):
+    body = """\
+    - launchApp:
+        stopApp: true
+    - extendedWaitUntil:
+        visible: "Play n.w"
+        timeout: 10000
+    - tapOn: "Play now"
+    - assertVisible: "Your turn"
+    - assertNotVisible: "Play now"
+    """
+    s = Stand(HOME, taps={("home", "Play now"): "table"})
+    r = go(s, flow(tmp_path, body))
+    assert r.ok and not r.unsupported and s.now == "table" and s.log[0][:3] == ("launch", APP, True)
+    bad = go(Stand(HOME, taps={("home", "Play now"): "table"}), flow(tmp_path, body.replace("Your turn", "Their turn")))
+    assert not bad.ok and not bad.unsupported and "not visible" in bad.message  # a plain FAIL, not UNSUPPORTED
+
+
+def test_what_it_cannot_do_is_unsupported_before_anything_runs(tmp_path):
+    s = Stand(HOME)
+    for body, why in [("- launchApp\n- runScript: x.js\n", "runScript: command not implemented"),
+                      ("- tapOn:\n    text: Play\n    rightOf: x\n", "tapOn.rightOf"),
+                      ("- pressKey: Power\n", "pressKey Power"),
+                      ("- runFlow:\n    when:\n      platform: Android\n      weird: 1\n    commands: [back]\n", "when.weird"),
+                      ("- repeat:\n    times: 2\n    commands:\n      - setLocation: {}\n", "setLocation")]:
+        r = go(s, flow(tmp_path, body))
+        assert not r.ok and r.unsupported and why in r.message and r.message.startswith("UNSUPPORTED"), body
+        assert s.log == [] and r.steps == []  # nothing ran
+    sub = tmp_path / "sub.yaml"
+    sub.write_text("- travel: {}\n")
+    assert unsupported(flow(tmp_path, "- runFlow: sub.yaml\n")) == ["sub.yaml: travel: command not implemented"]
+    assert unsupported(flow(tmp_path, "- runFlow:\n    when:\n      true: ${1}\n    commands: [back]\n")) == []
+
+
+def test_runtime_unsupported_is_never_a_pass(tmp_path):
+    s = Stand({"home": [node("Sound", 100)]})  # the screen does not tell checked
+    r = go(s, flow(tmp_path, "- launchApp\n- assertVisible:\n    text: Sound\n    checked: true\n"))
+    assert not r.ok and r.unsupported and "checked" in r.message
+
+
+def test_selectors_index_point_below_and_child(tmp_path):
+    rows = [Node("Day 1", bounds=(0, 100, 500, 150)), Node("Day 2", bounds=(0, 200, 500, 250)),
+            Node("", bounds=(0, 300, 1000, 500), clickable=True), Node("Start", bounds=(10, 310, 300, 350), parent=2),
+            Node("Start", bounds=(10, 600, 300, 650))]
+    s = Stand({"home": rows})
+    r = go(s, flow(tmp_path, """\
+    - launchApp
+    - tapOn:
+        text: "Day [0-9]+"
+        index: 1
+    - tapOn:
+        point: "50%, 25%"
+    - tapOn:
+        text: Start
+        below: Day 2
+        index: 1
+    - tapOn:
+        containsChild: Start
+    - longPressOn: Day 1
+    - tapOn:
+        text: Gone
+        optional: true
+    """))
+    assert r.ok, r.message
+    assert [e for e in s.log if e[0] in ("tap", "long")] == [("tap", 250, 225), ("tap", 500, 500), ("tap", 155, 625),
+                                                                ("tap", 500, 400), ("long", 250, 125)]
+
+
+def test_scroll_until_visible_and_its_timeout(tmp_path):
+    s = Stand({"top": [node("A")], "mid": [node("B")], "end": [node("Settings")]}, start="top",
+              scroll_to={"top": "mid", "mid": "end"})
+    body = "- launchApp\n- scrollUntilVisible:\n    element: Settings\n    direction: DOWN\n"
+    assert go(s, flow(tmp_path, body)).ok and sum(e[0] == "swipe" for e in s.log) == 2
+    stuck = Stand({"top": [node("A")]}, start="top")
+    r = go(stuck, flow(tmp_path, body + "    timeout: 3000\n"))
+    assert not r.ok and "after scrolling down for 3 s" in r.message
+
+
+def test_swipe_input_keys_and_screenshot(tmp_path):
+    s = Stand(HOME)
+    r = go(s, flow(tmp_path, """\
+    - launchApp:
+        arguments:
+          level: ${LEVEL}
+    - swipe:
+        start: "10%, 50%"
+        end: 900, 1000
+        duration: 300
+    - inputText: "hi ${NAME}"
+    - hideKeyboard
+    - back
+    - pressKey: Home
+    - takeScreenshot: menu
+    """), env={"LEVEL": "3", "NAME": "Ann"}, shots=tmp_path)
+    assert r.ok, r.message
+    assert s.log[0] == ("launch", APP, True, False, {"level": "3"}) and ("swipe", 100, 1000, 900, 1000) in s.log
+    assert s.typed == ["hi Ann"] and ("key", "back") in s.log and ("key", "home") in s.log and s.shots == ["menu.png"]
+
+
+def test_run_flow_file_env_when_and_repeat_times(tmp_path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "inner.yaml").write_text("- inputText: ${WHO}\n- runFlow: deeper.yaml\n")
+    (tmp_path / "sub" / "deeper.yaml").write_text("- inputText: deep\n")  # found from inner.yaml's folder
+    s = Stand(HOME)
+    r = go(s, flow(tmp_path, """\
+    - launchApp
+    - runFlow:
+        file: sub/inner.yaml
+        env:
+          WHO: me
+    - runFlow:
+        when:
+          visible: Nothing here
+        commands:
+          - inputText: never
+    - repeat:
+        times: 2
+        commands:
+          - inputText: again
+    """, head=f"appId: {APP}\nenv:\n  WHO: default\n"))
+    assert r.ok, r.message
+    assert s.typed == ["me", "deep", "again", "again"]
+
+
+def test_a_flow_for_another_app_and_the_time_limit(tmp_path):
+    r = go(Stand(HOME), flow(tmp_path, "- launchApp\n", head="appId: com.other\n"))
+    assert not r.ok and r.unsupported and "com.other" in r.message
+    r = go(Stand(HOME), flow(tmp_path, "- launchApp\n- assertVisible: Nope\n- back\n"), timeout=5)
+    assert not r.ok and not r.unsupported
+
+
+def test_a_screen_error_fails_the_flow(tmp_path):
+    class Broken(Stand):
+        def tap(self, x, y, long=False):
+            raise ScreenError("the instance stopped")
+    r = go(Broken(HOME), flow(tmp_path, "- launchApp\n- tapOn: Play now\n"))
+    assert not r.ok and "the instance stopped" in r.message and r.message.startswith("tapOn")
+
+
+@pytest.mark.skipif(not HAS_NODE, reason="node is not installed")
+def test_javascript_output_copied_text_and_assert_true(tmp_path):
+    s = Stand({"home": [node("Week 3 of 9", 100), node("Play", 300)]})
+    body = """\
+    - launchApp
+    - evalScript: ${output.played = false}
+    - copyTextFrom:
+        text: "Week [0-9]+ of [0-9]+"
+    - evalScript: ${output.week = maestro.copiedText}
+    - repeat:
+        while:
+          true: ${!output.played}
+        commands:
+          - evalScript: ${output.played = true}
+    - assertTrue: ${Number(output.week.match(/[0-9]+/)[0]) >= 3 && output.played}
+    - inputText: "${output.week} for ${SECRET}"
+    """
+    r = go(s, flow(tmp_path, body), env={"SECRET": "hunter2"})
+    assert r.ok, r.message
+    assert s.typed == ["Week 3 of 9 for hunter2"]
+    r = go(Stand(s.screens), flow(tmp_path, body.replace(">= 3", ">= 4")))
+    assert not r.ok and not r.unsupported and "false:" in r.message
+    r = go(Stand(s.screens), flow(tmp_path, "- launchApp\n- assertTrue: ${nope.x}\n"))
+    assert not r.ok and "ReferenceError" in r.message  # a JS error is a FAIL, never an empty text
+
+
+@pytest.mark.skipif(not HAS_NODE, reason="node is not installed")
+def test_javascript_has_no_require_or_process(tmp_path):
+    for expr in ("require('fs')", "process.env", "this.constructor.constructor('return process')()"):
+        r = go(Stand(HOME), flow(tmp_path, f"- launchApp\n- evalScript: ${{{expr}}}\n"))
+        assert not r.ok and not r.unsupported, expr
+
+
+def test_env_values_reach_node_on_stdin_not_its_command_line(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_run(argv, input=None, **kw):
+        seen.update(argv=argv, input=input)
+        return subprocess.CompletedProcess(argv, 0, '{"text": "1", "truthy": true, "output": {}}', "")
+    monkeypatch.setattr(flowrun.subprocess, "run", fake_run)
+    js = flowrun.Js({"TOKEN": "s3cret"}, node="/bin/node")
+    assert js.run("TOKEN.length") == ("1", True)
+    assert "s3cret" not in " ".join(seen["argv"]) and "s3cret" in seen["input"]
+    assert js.run("TOKEN") == ("s3cret", True) and len(seen) == 2  # a plain name needs no node
+
+
+def test_no_node_is_unsupported(tmp_path, monkeypatch):
+    monkeypatch.setattr(flowrun.shutil, "which", lambda n: None)
+    r = go(Stand(HOME), flow(tmp_path, "- launchApp\n- assertTrue: ${1 == 1}\n"))
+    assert not r.ok and r.unsupported and "node" in r.message
