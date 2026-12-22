@@ -333,7 +333,9 @@ def test_the_log_reads_never_clear_or_resize_a_buffer(tmp_path):
     mark = d.errors_mark()
     phone.app.crashes += 1
     assert d.app_errors(mark, {APP})
-    assert not [c for c in calls if c[0] == "logcat" and {"-c", "-G", "--clear"} & set(c)] and len(calls) == 3
+    assert not [c for c in calls if c[0] == "logcat" and {"-c", "-G", "--clear"} & set(c)]
+    box = [c for c in calls if c[:4] == ("shell", "dumpsys", "dropbox", "--print")]  # read-only: the log had no stack
+    assert len(calls) - len(box) == 3 and len(box) == 3
 
 
 # lossy drafts
@@ -418,6 +420,68 @@ def test_the_crash_log_holds_only_the_apps_own_traces(tmp_path):
     assert "mine" in log and "theirs" not in log
 
 
+HELPER = "com.google.android.webview:sandboxed_process1:org.chromium.content.app.SandboxedProcessService1:29635_0"
+
+
+def lava(tmp_path, events="", crash="", box=None):
+    """The driver on a stand-in adb that answers like a real phone's events and crash logs and dropbox."""
+    d = hooked("maestro", Phone({"app": APP, "start": "A", "screens": {"A": {"elements": []}}}), tmp_path)
+    logs = {"events": "1600000000.000  1  1 I am_proc_start: [0]\n" + events, "crash": crash}
+
+    def adb(*a, **k):
+        if a[0] == "logcat":
+            return subprocess.CompletedProcess(a, 0, logs[a[3]].encode(), b"")
+        if a[:4] == ("shell", "dumpsys", "dropbox", "--print"):
+            return subprocess.CompletedProcess(a, 0, (box or {}).get(a[4], "").encode(), b"")
+        raise AssertionError(a)
+    d._adb = adb
+    return d, logs
+
+
+def started(pid, process, component):
+    return f"1650000000.000  990  1089 I am_proc_start: [0,{pid},99687,{process},,{{{component}}}]\n"
+
+
+def test_a_crash_of_the_apps_webview_helper_is_the_apps_crash(tmp_path):
+    crash = (f"1700000001.284 29693 29693 E AndroidRuntime: FATAL EXCEPTION: main\n"
+             f"1700000001.284 29693 29693 E AndroidRuntime: Process: {HELPER}, PID: 29693\n"
+             "1700000001.300 31000 31000 E AndroidRuntime: FATAL another app\n")
+    d, logs = lava(tmp_path, started(29693, HELPER, f"{APP}/org.chromium.content.app.SandboxedProcessService1:29635_0"), crash)
+    log = d.app_errors(1700000000.0, {APP})
+    assert "helper process" in log and "FATAL EXCEPTION" in log and "another app" not in log
+    logs["events"] += started(29693, "com.other", "com.other/.Main")  # the pid is another process now
+    assert d.app_errors(1700000000.0, {APP}) == ""
+
+
+@pytest.mark.parametrize("events, crash", [
+    (started(29693, HELPER, f"{APP}/x.S"), ""),  # killed when not needed: no crash lines
+    (started(29693, HELPER, f"{APP}/x.S"), "1600000001.000 29693 29693 E AndroidRuntime: FATAL before the start\n"),
+    (started(29693, HELPER, "com.other/x.S"), "1700000001.000 29693 29693 E AndroidRuntime: FATAL theirs\n"),
+    (started(29693, APP, f"{APP}/.Main"), "1700000001.000 29693 29693 E AndroidRuntime: FATAL no am_crash\n"),
+])
+def test_no_crash_of_a_helper_is_found_where_there_is_none(tmp_path, events, crash):
+    d, _ = lava(tmp_path, events, crash)
+    assert d.app_errors(1700000000.0, {APP}) == ""
+
+
+def test_an_unreadable_crash_log_with_a_helper_running_is_not_a_pass(tmp_path):
+    d, _ = lava(tmp_path, started(29693, HELPER, f"{APP}/x.S"))
+    real = d._adb
+    d._adb = lambda *a, **k: subprocess.CompletedProcess(a, 1, b"", b"gone") if "crash" in a else real(*a, **k)
+    with pytest.raises(DriverError, match="crash log could not be read"):
+        d.app_errors(1700000000.0, {APP})
+
+
+def test_the_stack_comes_from_the_dropbox_when_the_log_lost_it(tmp_path):
+    entry = ("2026-12-20 11:28:59 data_app_crash (text, 2925 bytes)\nProcess: {app}\nPID: {pid}\nUID: 19203\n\n"
+             "java.lang.RuntimeException: {why}\n\tat android.app.ActivityThread.performLaunchActivity\n")
+    box = {"data_app_crash": entry.format(app=APP, pid=3677, why="mine") + "========================================\n"
+           + entry.format(app="com.other", pid=4000, why="theirs")}
+    d, _ = lava(tmp_path, f"1700000001.000  990  1 I am_crash: [3677,0,{APP},0,E,x,A.java,1]\n", box=box)
+    log = d.app_errors(1700000000.0, {APP})
+    assert "from the dropbox, data_app_crash" in log and "RuntimeException: mine" in log and "theirs" not in log
+
+
 def test_a_message_of_several_lines_is_one_record(tmp_path):
     d = hooked("maestro", Phone({"app": APP, "start": "A", "screens": {"A": {"elements": []}}}), tmp_path)
     old, at = "1600000000.000  1  1 I am_proc_start: [0]\n", "1700000001.000  1  7 I am_crash: "
@@ -434,7 +498,7 @@ def test_a_log_tag_filter_in_the_environment_is_overridden(tmp_path):
     d._adb = lambda *a, **k: calls.append(a) or phone.adb(*a, **k)
     phone.app.crashes += 1
     assert d.app_errors(0.0, {APP})
-    assert [c[-1] for c in calls] == ["*:V", "*:V"]
+    assert [c[-1] for c in calls if c[0] == "logcat"] == ["*:V", "*:V"]
 
 
 def test_a_crash_in_a_failed_journeys_hook_is_added_to_its_failure(pack_dir, tmp_path, monkeypatch):
