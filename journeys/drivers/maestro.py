@@ -112,12 +112,19 @@ FILL_AT = re.compile(r"^([ \t]*(?:- +)?[\w.-]+: +)\$\{(\w+)\}((?:[ \t]+#.*)?[ \t
 def fill_unsure(text: str, names) -> list[str]:
     """The names whose FILL_AT lines are not exactly the lines where YAML reads a plain ${NAME} value: one sits in a
     script, in quoted or block text, or the file does not parse. Fill writes none of those, so no script or text changes."""
-    want, at, seen = {f"${{{n}}}": n for n in names}, {}, {}
+    if not names:
+        return []
+    if any(c in text for c in "\x85\u2028\u2029"):  # YAML breaks lines there too: line numbers would not agree
+        return sorted(names)
+    want, at, seen, done = {f"${{{n}}}": n for n in names}, {}, {}, set()
     for m in FILL_AT.finditer(text):
         if m[2] in names:
             at.setdefault(m[2], set()).add(text.count("\n", 0, m.start()))
 
     def walk(node) -> None:
+        if id(node) in done:  # an alias: its node is read once, so no loop and no blow-up
+            return
+        done.add(id(node))
         if isinstance(node, yaml.ScalarNode) and node.style is None and node.value in want:
             seen.setdefault(want[node.value], set()).add(node.start_mark.line)
         for ch in node.value if isinstance(node, (yaml.SequenceNode, yaml.MappingNode)) else ():
@@ -125,10 +132,11 @@ def fill_unsure(text: str, names) -> list[str]:
                 walk(n)
 
     try:
-        for doc in yaml.compose_all(text, Loader=yaml.SafeLoader):
+        docs = list(yaml.compose_all(text, Loader=yaml.SafeLoader))  # all kept alive: done holds ids, never reused
+        for doc in docs:
             if doc is not None:
                 walk(doc)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, RecursionError):
         return sorted(names)
     return sorted(n for n in names if at.get(n) != seen.get(n))
 
@@ -207,10 +215,9 @@ class MaestroDriver(AdbDriver):
 
     @staticmethod
     def _result(p: subprocess.CompletedProcess, hide=()) -> CommandResult:
-        out = (p.stdout + p.stderr).strip()
+        out = mask((p.stdout + p.stderr).strip())  # first: a short value hidden inside a secret would split it
         for v in sorted((v for v in hide if len(v) >= 3), key=len, reverse=True):
-            out = out.replace(v, "•••")
-        out = mask(out)  # before the cut, which could leave half a secret
+            out = out.replace(v, "•••")  # before the cut, which could leave half a value
         return CommandResult(p.returncode == 0, out[-500:] if p.returncode else "")
 
     def stop(self) -> None:

@@ -139,11 +139,14 @@ def test_the_driver_refuses_what_it_cannot_fill_safely_and_writes_nothing(tmp_pa
 @pytest.mark.parametrize("text", [
     "- evalScript: |\n    ${output.m = `\n    count: ${A}\n    `}\n",  # a script in block text
     "- swipe:\n    start: ${A}\n- inputText: \"a\n    count: ${A}\n    b\"\n",  # quoted text over three lines
+    "# c\u2028\u2028\n- ${A}\n- evalScript: |\n    count: ${A}\n",  # a line break only YAML counts
+    "- swipe:\n    start: ${A}\n- swipe: {start: ${B}}\n",  # does not parse
+    "- swipe:\n    start: ${A}\n---\n- ${A}\n",  # a later document, not a key line
 ])
 def test_validate_refuses_a_fill_line_that_is_inside_text(flows, text):
     (flows / "team" / "f.yaml").write_text(f"appId: {APP}\n---\n{text}")
     (e,) = journey(flows, {"flow": {"path": "team/f.yaml", "fill": {"A": "1"}}}).errors
-    assert "fill A is inside" in e
+    assert "fill A is also on a line YAML does not read" in e
 
 
 @pytest.mark.parametrize("arg, error", [
@@ -172,6 +175,18 @@ def test_validate_checks_a_flow_step(flows, arg, error):
     (flows / "team" / "esc.yaml").write_text(f"appId: {APP}\n---\n- inputText: \\${{A}}\n- swipe: {{start: ${{A}}}}\n# a: ${{A}}\n")
     (e,) = journey(flows, {"flow": arg}).errors
     assert error in e and "buy.yaml:" in e
+
+
+def test_a_flow_with_an_alias_loop_is_reported_not_a_crash(flows):
+    (flows / "team" / "f.yaml").write_text(f"appId: {APP}\n---\n- swipe:\n    start: ${{A}}\n- &a [*a]\n")
+    assert journey(flows, {"flow": "team/f.yaml"}).errors == []
+    assert journey(flows, {"flow": {"path": "team/f.yaml", "fill": {"A": "1"}}}).errors == []  # read once, no loop
+
+
+def test_a_secret_that_holds_a_fill_value_is_still_masked_whole(flows, tmp_path, monkeypatch):
+    monkeypatch.setattr("journeys.drivers.maestro.mask", lambda t: t.replace("9810012345", "•••"))
+    out = fill_flow(flows, tmp_path, monkeypatch, 'echo "no text 9810012345 at 100"; exit 1', {"P": "1, 2", "N": "100"})
+    assert out.status == "failed" and "no text ••• at •••" in out.message
 
 
 def test_validate_reports_names_that_are_not_text_without_breaking(flows):

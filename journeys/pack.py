@@ -379,8 +379,8 @@ class Pack:
         if gone := [str(k) for k in fill if k not in {m[2] for m in FILL_AT.finditer(text)}]:
             self.errors.append(f"{at}: flow {a['path']} has no line `key: ${{NAME}}` for fill {', '.join(gone)}")
         if unsure := fill_unsure(text, {str(k) for k in fill} - set(gone)):
-            self.errors.append(f"{at}: flow {a['path']}: fill {', '.join(unsure)} is inside quoted or block text, or the "
-                               "file does not parse: fill only plain `key: ${NAME}` lines")
+            self.errors.append(f"{at}: flow {a['path']}: fill {', '.join(unsure)} is also on a line YAML does not read as "
+                               "a plain `key: ${NAME}` value, or the file does not parse: fill only such lines")
         app = head.get("appId") if isinstance(head, dict) else None
         if isinstance(app, str) and "${" not in app and app not in (self.app, *self.app_packages):
             self.errors.append(f"{at}: flow {a['path']} is for {app}, the pack is for {self.app}: its crashes "
