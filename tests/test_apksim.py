@@ -43,7 +43,7 @@ def test_instances_are_found_by_owner(tmp_path):
     assert instances(tmp_path) == [{"pid": os.getpid(), "port": 4567, "owner": "journeys-abc"}]
 
 
-TREE = {"activity": "x.Main", "nodes": 5, "windows": [{
+TREE = {"activity": "x.Main", "nodes": 5, "display": {"width": 1080, "height": 2340}, "windows": [{
     "id": "w0", "type": "view", "bounds": [0, 0, 1080, 2340], "children": [
         {"id": "n1", "type": "view", "resId": "com.example.app:id/play", "text": "Play", "bounds": [0, 100, 500, 200],
          "clickable": True},
@@ -66,13 +66,13 @@ def test_commands_and_what_is_not_known_yet():
     sent = []
     s = ApksimScreen(lambda c: sent.append(c) or "ok")
     s.tap(5, 6)
-    s.tap(5, 6, long=True)
     s.swipe(1, 2, 3, 4, 300)
     s.type("hi there")
     s.key("back")
     s.key("enter")
-    assert sent == ["tap 5 6", "tap 5,6 long", "swipe 1,2>3,4 300", "type hi there", "back", "key ENTER"]
-    for call in (lambda: s.launch("a", True, True, {}), lambda: s.launch("a", True, False, {"x": 1}),
+    assert sent == ["tap 5 6", "settle 3000 300", "swipe 1 2 3 4 300", "settle 3000 300", "type hi there", "back",
+                    "settle 3000 300", "key ENTER", "settle 3000 300"]
+    for call in (lambda: s.tap(1, 2, long=True), lambda: s.launch("a", True, True, {}), lambda: s.launch("a", True, False, {"x": 1}),
                  lambda: s.stop("a"), s.hide_keyboard):
         with pytest.raises(flowrun.Unsupported):
             call()
@@ -99,7 +99,7 @@ def test_the_channel_is_one_line_each_way():
     ch = Channel(srv.getsockname()[1], timeout=5)
     assert ch("tap 1 2") == "ok"
     with pytest.raises(flowrun.ScreenError, match="no such command"):
-        ch("fly")
+        ch("fly")  # also "unknown command: ..." is an error, not a success
     with pytest.raises(flowrun.ScreenError, match="one line"):
         ch("type a\nback")
     with pytest.raises(flowrun.ScreenError, match="closed"):

@@ -96,7 +96,7 @@ class Channel:
         if not line:
             raise flowrun.ScreenError("apksim closed its control port (did the app stop?)")
         line = line.rstrip("\n")
-        if line.startswith("error"):
+        if line.startswith(("error", "unknown command", "usage")):  # a form apksim does not take is never a success
             raise flowrun.ScreenError(line)
         return line
 
@@ -113,7 +113,7 @@ class ApksimScreen:
 
     def __init__(self, call):
         self.call = call
-        self.size = (1080, 2400)
+        self.size = (1080, 2400)  # until the first `ui tree` gives the display
 
     def nodes(self) -> list[flowrun.Node]:
         tree = json.loads(self.call("ui tree"))
@@ -135,23 +135,36 @@ class ApksimScreen:
             for k in n.get("children") or []:
                 walk(k, me if not hidden else parent)
 
+        disp = tree.get("display") or {}
+        if disp.get("width") and disp.get("height"):
+            self.size = (int(disp["width"]), int(disp["height"]))
         for w in tree.get("windows") or []:
             walk(w, -1)
-            if w.get("bounds"):
-                self.size = (int(w["bounds"][2]), int(w["bounds"][3]))
         return out
 
     def tap(self, x, y, long=False):
-        self.call(f"tap {x},{y} long" if long else f"tap {x} {y}")
+        if long:
+            raise flowrun.Unsupported("longPressOn: no apksim form for a long press is known yet")
+        self.call(f"tap {x} {y}")
+        self.settle()
 
     def swipe(self, x1, y1, x2, y2, ms):
-        self.call(f"swipe {x1},{y1}>{x2},{y2} {ms}")
+        self.call(f"swipe {x1} {y1} {x2} {y2} {ms}")
+        self.settle()
+
+    def settle(self):
+        try:  # the app is quiet again; a screen that keeps moving (a card flight) is not an error
+            self.call("settle 3000 300")
+        except flowrun.ScreenError as e:
+            if "not settled" not in str(e):
+                raise
 
     def type(self, text):
         self.call("type " + text)
 
     def key(self, name):
         self.call("back" if name == "back" else "home" if name == "home" else "key " + name.upper().replace(" ", "_"))
+        self.settle()
 
     def hide_keyboard(self):
         raise flowrun.Unsupported("hideKeyboard: no apksim command for it is known yet")

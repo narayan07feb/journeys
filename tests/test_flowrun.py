@@ -96,6 +96,7 @@ def test_a_flow_runs_and_a_planted_fault_fails(tmp_path):
         timeout: 10000
     - tapOn: "Play now"
     - assertVisible: "Your turn"
+    - assertVisible: "YOUR TURN"
     - assertNotVisible: "Play now"
     """
     s = Stand(HOME, taps={("home", "Play now"): "table"})

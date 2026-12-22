@@ -18,7 +18,6 @@ from typing import Protocol
 
 import yaml
 
-from .base import text_matches
 
 LOOKUP_S, OPTIONAL_S = 17.0, 7.0  # Maestro's waits for an element (A35)
 POLL_S = 0.5
@@ -51,6 +50,17 @@ CONDITION = {"visible", "notVisible", "true", "platform"}
 KEY_NAMES = {"back", "home", "enter", "backspace", "tab", "volume up", "volume down"}
 EXPR = re.compile(r"\$\{(.*?)\}", re.S)
 PLAIN_NAME = re.compile(r"[A-Za-z_]\w*")
+MAESTRO_RE = re.I | re.S | re.M  # Maestro matches a selector's text as a regex with these options (A35)
+
+
+def text_matches(pattern: str, text: str) -> bool:
+    """A Maestro selector's text: the same text, or a regex that matches the whole text, case ignored."""
+    if pattern == text:
+        return True
+    try:
+        return re.fullmatch(pattern, text, MAESTRO_RE) is not None
+    except re.error:
+        return pattern.lower() == text.lower()
 
 
 @dataclass(frozen=True)
