@@ -44,7 +44,7 @@ def test_instances_are_found_by_owner(tmp_path):
 
 
 TREE = {"activity": "x.Main", "nodes": 5, "display": {"width": 1080, "height": 2340}, "windows": [{
-    "id": "w0", "type": "view", "bounds": [0, 0, 1080, 2340], "children": [
+    "id": "w0", "type": "view", "accessible": True, "bounds": [0, 0, 1080, 2340], "children": [
         {"id": "n1", "type": "view", "resId": "com.example.app:id/play", "text": "Play", "bounds": [0, 100, 500, 200],
          "clickable": True},
         {"id": "n2", "type": "compose", "bounds": [0, 300, 1080, 400], "semantics": {"testTag": "sound", "text": "Sound",
@@ -53,34 +53,50 @@ TREE = {"activity": "x.Main", "nodes": 5, "display": {"width": 1080, "height": 2
         {"id": "n4", "type": "view", "text": "Hidden", "visibility": "gone", "bounds": [0, 500, 10, 510]}]}]}
 
 
-def test_the_tree_becomes_nodes():
+def rec(depth, cls, rid, flags, bounds, text="", desc=""):
+    """One record of `nodes tree` in the form apksim 0.102.0 answers (seen live 22 Dec): tab fields, then 0x1E."""
+    return f"{depth}\t{cls}\t{rid}\t{flags}\t{bounds}\t{text}\t{desc}\t\x1e"
+
+
+# the accessibility nodes of TREE (k: checkable, K: checked)
+NODES = (rec(0, "android.widget.FrameLayout", "", "v", "0,0,1080,2340")
+         + rec(1, "android.widget.Button", "com.example.app:id/play", "cfv", "0,100,500,200", "Play")
+         + rec(1, "android.view.View", "sound", "ckKfv", "0,300,1080,400", "Sound")
+         + rec(2, "android.view.View", "", "v", "10,310,100,390", desc="Icon"))
+
+
+def screen_of(tree=TREE, nodes=NODES, **more):
+    """A screen whose `ui tree` and `nodes` answer these; other commands answer from more, else ok."""
+    answers = {"ui tree": json.dumps(tree), "nodes tree": nodes, **more}
     sent = []
-    s = ApksimScreen(lambda c: sent.append(c) or json.dumps(TREE))
+    return ApksimScreen(lambda c: sent.append(c) or answers.get(c, "settled in 3 ms" if c.startswith("settle") else "ok")), sent
+
+
+def test_the_tree_becomes_nodes():
+    s, sent = screen_of()
     ns = s.nodes()
-    assert s.size == (1080, 2340) and sent == ["ui tree"]
+    assert s.size == (1080, 2340) and sent == ["ui tree", "nodes tree"]
     assert [(n.text, n.desc, n.id, n.parent, n.checked) for n in ns] == [
         ("", "", "", -1, None), ("Play", "", "play", 0, None), ("Sound", "", "sound", 0, True), ("", "Icon", "", 2, None)]
 
 
 def test_commands_and_what_is_not_known_yet():
-    sent = []
-    s = ApksimScreen(lambda c: sent.append(c) or ("settled in 3 ms" if c.startswith("settle") else
-                                                  json.dumps(TREE) if c == "ui tree" else
-                                                  "ok, x.Main" if c == "restart" else "ok"))
+    s, sent = screen_of(restart="ok, x.Main")
     s.app = "a"
     s.tap(5, 6)
+    s.tap(7, 8, long=True)  # a still swipe: it opened a long-press menu live
     s.swipe(1, 2, 3, 4, 300)
     s.type("hi there")
     s.key("back")
     s.key("enter")
-    assert sent == ["tap 5 6", "settle 3000 300", "swipe 1 2 3 4 300", "settle 3000 300", "type hi there", "back",
+    assert sent == ["tap 5 6", "settle 3000 300", "swipe 7 8 7 8 1200", "settle 3000 300", "swipe 1 2 3 4 300", "settle 3000 300", "type hi there", "back",
                     "settle 3000 300", "key ENTER", "settle 3000 300"]
-    for call in (lambda: s.tap(1, 2, long=True), lambda: s.launch("a", True, True, {}), lambda: s.launch("a", True, False, {"x": 1}),
+    for call in (lambda: s.launch("a", True, True, {}), lambda: s.launch("a", True, False, {"x": 1}),
                  lambda: s.stop("a"), s.hide_keyboard):
         with pytest.raises(flowrun.Unsupported):
             call()
     s.launch("a", True, False, {})
-    assert sent[-3:] == ["restart", "settle 3000 300", "ui tree"]  # a restart must end on a real window
+    assert sent[-4:] == ["restart", "settle 3000 300", "ui tree", "nodes tree"]  # a restart must end on a real window
     unset = ApksimScreen(lambda c: "ok")
     for call in (lambda: s.launch("com.other", True, False, {}), lambda: s.launch("a", False, False, {}),
                  lambda: unset.launch("org.other.app", True, False, {})):
@@ -229,9 +245,15 @@ def test_a_sets_hooks_never_run_on_a_simulator(tmp_path):
 def test_settle_forgives_only_its_own_timeout():
     ApksimScreen(lambda c: "error: not settled after 3000 ms").settle()
     ApksimScreen(lambda c: "error: not settled after 3020 ms: a frame is wanted").settle()  # seen live
+    ApksimScreen(lambda c: "error: not settled after 3001 ms: a message is due: in 1 ms, a.b.c0 d.e0").settle()  # seen live
     for answer in ("error: not settled because disconnected", "error: app crashed", "settled", "settled in x ms",
                    "error: not settled after 3", "error: not settled after 3000 ms: app crashed",
-                   "error: not settled after 3020 ms: a frame is wanted, app crashed"):
+                   "error: not settled after 3020 ms: a frame is wanted, app crashed",
+                   "error: not settled after 3001 ms: a message is due: in 1 ms, a.b c, app crashed",
+                   "error: not settled after 3001 ms: a message is due", "error: not settled after 3001 ms: a message is due: in 1 ms",
+                   "error: not settled after 3001 ms: a message is due: in 1 ms, app crashed",
+                   "error: not settled after 3001 ms: a message is due: in 1 ms, ... ...",
+                   "error: not settled after 3001 ms: a frame is wanted" + " " * 120 + "app crashed"):
         with pytest.raises(flowrun.ScreenError):
             ApksimScreen(lambda c, a=answer: a).settle()
 
@@ -247,8 +269,7 @@ def test_a_restart_that_failed_or_shows_no_window_is_an_error():
 
 
 def test_the_restart_answer_seen_live_counts():
-    tree = json.dumps(TREE)
-    s = ApksimScreen(lambda c: {"restart": "ok, com.example.app.MainActivity", "ui tree": tree}.get(c, "settled in 9 ms"))
+    s, _ = screen_of(restart="ok, com.example.app.MainActivity")
     s.app = "a"
     s.launch("a", True, False, {})
 
@@ -257,6 +278,7 @@ def test_settle_through_a_real_channel(tmp_path):
     """The Channel raises on an "error: ..." line itself: the settle timeout must be forgiven in that shape too."""
     for line, forgiven in (("error: not settled after 3023 ms: a frame is wanted", True),
                            ("error: not settled after 3000 ms", True),
+                           ("error: not settled after 3001 ms: a message is due: in 1 ms, a.b.c0 d.e0", True),
                            ("error: not settled after 3000 ms: app crashed", False), ("error: app crashed", False)):
         srv = socket.socket()
         srv.bind(("127.0.0.1", 0))
@@ -271,3 +293,128 @@ def test_settle_through_a_real_channel(tmp_path):
                 s.settle()
         t.join(5)
         srv.close()
+
+
+def test_the_accessibility_nodes_count_only_in_the_form_seen_live():
+    ns = apksim.a11y_nodes(NODES)
+    assert [(n.text, n.desc, n.id, n.parent, n.checked, n.bounds) for n in ns] == [
+        ("", "", "", -1, None, (0, 0, 1080, 2340)), ("Play", "", "play", 0, None, (0, 100, 500, 200)),
+        ("Sound", "", "sound", 0, True, (0, 300, 1080, 400)), ("", "Icon", "", 2, None, (10, 310, 100, 390))]
+    assert [n.checked for n in apksim.a11y_nodes(rec(0, "a.V", "", "ckfv", "0,1,2,3"))] == [False]
+    assert [n.id for n in apksim.a11y_nodes(rec(0, "a.F", "", "v", "0,0,9,9") + rec(1, "a.V", "hand-card", "cdv", "0,1,2,3"))] == ["", "hand-card"]  # live
+    # live, a card in flight has no v flag: it is not visible
+    assert apksim.a11y_nodes(rec(0, "a.V", "flying-back", "", "0,1,2,3"))[0].bounds == (0, 0, 0, 0)
+    for answer in ("", NODES[:-1], NODES + "x", rec(0, "a.V", "", "v", "0,1,2", "a"), rec("x", "a.V", "", "v", "0,1,2,3", "a"),
+                   rec(0, "a.V", "", "v!", "0,1,2,3", "a"), rec(0, "a.V", "", "v", "0,1,2,3", "a\tb"),
+                   rec(0, "a.V", "", "v", "0,1,2,3", "a")[:-2] + "\x1e", "error: no window", "[0,1,2,3] text=\"a\" ; ",
+                   rec(0, "", "", "v", "0,1,2,3", "a"), rec(0, "a.V", "", "garbage", "0,1,2,3", "a"), rec(0, "V", "", "v", "0,1,2,3", "a"),
+                   rec(0, "a.V", "", "vv", "0,1,2,3", "a"), rec(0, "a.V", "", "Kv", "0,1,2,3", "a"),
+                   rec(1, "a.V", "", "v", "0,1,2,3"), rec(0, "a.V", "", "v", "0,1,2,3") + rec(2, "a.V", "", "v", "0,1,2,3"),
+                   rec("\u00b2", "a.V", "", "v", "0,1,2,3")):
+        assert apksim.a11y_nodes(answer) is None, answer  # a form not seen live is no screen
+        with pytest.raises(flowrun.ScreenError, match="not in a known form"):
+            screen_of(nodes=answer)[0].nodes()
+
+
+def test_a_stale_tree_never_passes_a_flow(tmp_path):
+    """Through flowrun and a real socket: `ui tree` keeps an old screen ("Play") while the screen shows "Go". The
+    elements come from the accessibility nodes, so the old screen never passes and the new one does."""
+    new = NODES.replace("\tPlay\t", "\tGo\t")
+
+    def serve(srv, answers):
+        c, _ = srv.accept()
+        f = c.makefile("rw", encoding="utf-8", newline="\n")
+        for line in f:
+            f.write(answers.get(line.strip(), "ok") + "\n")
+            f.flush()
+        c.close()
+
+    def flow(body):
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        t = threading.Thread(target=serve, args=(srv, {"ui tree": json.dumps(TREE), "nodes tree": new}), daemon=True)
+        t.start()
+        ch = Channel(srv.getsockname()[1], timeout=5)
+        path = tmp_path / "f.yaml"
+        path.write_text("appId: com.example.app\n---\n" + body)
+        try:
+            return flowrun.run(ApksimScreen(ch), path, "com.example.app", {}, 2)
+        finally:
+            ch.close()
+            srv.close()
+
+    for body in ('- assertVisible: "Play"\n', '- assertNotVisible: "Go"\n',
+                 '- runFlow:\n    when:\n      visible: "Go"\n    commands:\n      - assertTrue: ${false}\n'):
+        r = flow(body)
+        assert not r.ok and not r.unsupported, (body, r)
+    for body in ('- assertVisible: "Go"\n', '- assertNotVisible: "Play"\n',
+                 '- runFlow:\n    when:\n      visible: "Play"\n    commands:\n      - assertTrue: ${false}\n'):
+        assert flow(body).ok, body
+
+
+def test_a_compose_switch_says_its_state():
+    """Seen live 22 Dec: a Compose switch has flag k (checkable) and K when it is on, in `nodes tree`."""
+    for flags, on in (("ckKfv", True), ("ckfv", False)):
+        ns = screen_of(nodes=rec(0, "a.F", "", "v", "0,0,1080,2340") + rec(1, "a.V", "t", flags, "0,0,500,100"))[0].nodes()
+        assert [n.checked for n in ns if n.id == "t"] == [on]
+
+
+def test_what_the_accessibility_nodes_do_not_confirm_is_unsupported(tmp_path):
+    """Review r2: a hint, a parent and the enabled state are not in `nodes tree`, so an old one could pass."""
+    tree = {**TREE, "windows": [{**TREE["windows"][0], "children": [
+        {"id": "h", "type": "view", "hint": "Play", "bounds": [0, 0, 100, 100]}]}]}
+    s, _ = screen_of(tree=tree, nodes=rec(0, "a.F", "", "v", "0,0,1080,2340") + rec(1, "a.E", "", "cfv", "0,0,100,100"))
+    path = tmp_path / "f.yaml"
+    path.write_text('appId: com.example.app\n---\n- assertVisible: "Play"\n')
+    assert not flowrun.run(s, path, "com.example.app", {}, 5).ok  # a hint is not read
+    s, _ = screen_of()
+    for sel in ('{id: "sound", containsChild: {text: "Icon"}}', '{text: "Play", enabled: true}'):
+        for cmd in ("assertVisible", "assertNotVisible"):
+            path.write_text(f"appId: com.example.app\n---\n- {cmd}: {sel}\n")
+            r = flowrun.run(s, path, "com.example.app", {}, 5)
+            assert not r.ok and r.unsupported, (cmd, sel, r)
+
+
+def test_the_display_must_hold_every_visible_node():
+    """Review r5: a stale smaller display hid a visible node from assertNotVisible; the display only sizes taps."""
+    with pytest.raises(flowrun.ScreenError, match="does not hold the visible node"):
+        screen_of(tree={**TREE, "display": {"width": 50, "height": 100}},
+                  nodes=rec(0, "a.F", "", "v", "0,0,100,100") + rec(1, "a.V", "", "v", "60,10,80,30", "Go"))[0].nodes()
+    s, _ = screen_of(tree={**TREE, "display": {"width": 50, "height": 100}},
+                     nodes=rec(0, "a.F", "", "v", "0,0,50,100") + rec(1, "a.V", "", "", "60,10,80,30", "Gone"))
+    assert s.nodes() and s.size == (50, 100)  # a node that is not visible may lie anywhere
+    with pytest.raises(flowrun.ScreenError, match="no visible element"):
+        screen_of(nodes=rec(0, "a.F", "", "", "0,0,1080,2340"))[0].nodes()
+
+
+def test_settle_errors_never_pass():
+    """Review r4: an error that reads like success passed settle."""
+    s, _ = screen_of()
+
+    def raising(cmd):
+        raise flowrun.ScreenError("settled in 1 ms")
+    s.call = raising
+    with pytest.raises(flowrun.ScreenError, match="unexpected answer"):
+        s.settle()
+
+
+def test_review_r6_ids_display_and_early_timeouts():
+    ns = apksim.a11y_nodes(rec(0, "a.F", "", "v", "0,0,9,9") + rec(1, "a.V", "com.example.app:id/play", "v", "0,0,4,9")
+                           + rec(1, "a.V", "other/play", "v", "4,0,9,9"))
+    assert [n.id for n in ns] == ["", "play", "other/play"]  # only the package prefix of a resource id goes
+    with pytest.raises(flowrun.ScreenError, match="no window fills the display"):  # an old larger display
+        screen_of(tree={**TREE, "display": {"width": 2000, "height": 2340}})[0].nodes()
+    with pytest.raises(flowrun.ScreenError, match="no window fills the display"):  # the first screen is a dialog
+        screen_of(nodes=rec(0, "a.F", "", "v", "0,48,1080,2000") + rec(1, "a.V", "", "v", "0,100,90,200", "OK"))[0].nodes()
+    s, _ = screen_of()
+    s.nodes()
+    s.call = lambda c: json.dumps({**TREE, "display": {"width": 1080, "height": 2400}}) if c == "ui tree" else NODES
+    with pytest.raises(flowrun.ScreenError, match="the display changed"):
+        s.nodes()
+    s.call = lambda c: json.dumps(TREE) if c == "ui tree" else rec(0, "a.F", "", "v", "0,48,1080,2000") + rec(1, "a.V", "", "v", "0,100,90,200", "OK")
+    assert [n.text for n in s.nodes() if n.text] == ["OK"]  # a dialog later is fine
+    for line, ok in (("error: not settled after 3001 ms: a frame is wanted", True),
+                     ("error: not settled after 1 ms: a message is due: in 1 ms, a.b c.d", False),
+                     ("error: not settled after 2999 ms", False)):
+        assert apksim.settle_timed_out(line) is ok, line

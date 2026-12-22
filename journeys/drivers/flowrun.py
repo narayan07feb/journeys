@@ -593,6 +593,8 @@ class Flow:
             raise Unsupported(f"selector {sel!r} names nothing this reader can match")
         if any(k in s and not str(s[k]).strip() for k in ("text", "id")):
             raise Unsupported(f"selector {sel!r}: an empty text or id")
+        if bad := [k for k in s if k in getattr(self.screen, "unverified", ())]:
+            raise Unsupported(f"selector key {bad[0]}: this screen does not confirm it")
         out = []
         for me, n in on:
             if "text" in s and not any(text_matches(self.js.text(s["text"]), t) for t in (n.text, n.desc, n.hint) if t):

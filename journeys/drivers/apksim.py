@@ -109,7 +109,48 @@ class Channel:
             pass
 
 
-SETTLE_TIMEOUT = r"error: not settled after \d+ ms(: a frame is wanted)?"
+# the timeout's reasons seen live on 0.102.0: a frame is wanted (22 Dec), a main-thread message due next (22 Dec 19:39,
+# "a message is due: in 1 ms, <class> <method>")
+SETTLE_TIMEOUT = (r"error: not settled after (\d+) ms(: a frame is wanted"
+                  r"|: a message is due: in \d+ ms, [A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+ [A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+)?")
+# `ui tree` can be older than the screen: seen live on 0.102.0 (22 Dec), an idle screen kept a tree from before its last
+# change, and a new snapshot (a moved rev) kept the old texts. The accessibility nodes (`nodes tree`) showed the screen,
+# so the elements come from them alone (as Maestro reads the accessibility tree on a phone); `ui tree` gives only the
+# display size.
+LONG_PRESS_MS = 1200  # a still swipe this long opened a long-press menu live (22 Dec); apksim has no long-press command
+A11Y_FLAGS = re.compile(r"(?!.*(.).*\1)[vscdfkK]*")  # the flag letters seen live (22 Dec): v visible, k checkable, K checked; s c d f seen, not used
+A11Y_CLASS = re.compile(r"[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+")
+A11Y_BOUNDS = re.compile(r"(-?\d+),(-?\d+),(-?\d+),(-?\d+)")
+
+
+def settle_timed_out(line: str) -> bool:
+    """The whole timeout answer of `settle 3000 300`, after the full 3000 ms (review r6: an early one is not forgiven)."""
+    return bool((m := re.fullmatch(SETTLE_TIMEOUT, line)) and int(m.group(1)) >= 3000)
+
+
+def a11y_nodes(answer: str) -> list[flowrun.Node] | None:
+    """The `nodes tree` answer as flowrun nodes, in order, with parents from the depths; None when it is not in the form
+    seen live on 0.102.0 (22 Dec): records "depth TAB class TAB id TAB flags TAB x1,y1,x2,y2 TAB text TAB desc TAB",
+    each ended by 0x1E, the first at depth 0. A node without the v flag gets no bounds (not visible). shortcut: apksim does not
+    escape a tab or 0x1E in a text; most such texts break the form and fail the read, but a text built as whole records
+    would read as nodes (review r6). The apps under test are our own; upgrade if apksim gets an escaped form."""
+    if not answer.endswith("\x1e"):  # a screen always has a root node: an empty answer is no screen
+        return None
+    out: list[flowrun.Node] = []
+    stack: list[int] = []  # the index of the last node at each depth
+    for rec in answer[:-1].split("\x1e"):
+        f = rec.split("\t")
+        if (len(f) != 8 or f[7] or not (f[0].isascii() and f[0].isdigit()) or int(f[0]) > len(stack) or not A11Y_CLASS.fullmatch(f[1])
+                or not A11Y_FLAGS.fullmatch(f[3]) or ("K" in f[3] and "k" not in f[3]) or not (m := A11Y_BOUNDS.fullmatch(f[4]))):
+            return None
+        depth = int(f[0])
+        del stack[depth:]
+        out.append(flowrun.Node(
+            text=f[5], desc=f[6], id=re.sub(r"^[A-Za-z_][\w.]*:id/", "", f[2]), parent=stack[-1] if stack else -1,  # an id without its package
+            bounds=tuple(int(v) for v in m.groups()) if "v" in f[3] else (0, 0, 0, 0),
+            checked=("K" in f[3]) if "k" in f[3] else None))
+        stack.append(len(out) - 1)
+    return out
 
 
 class ApksimScreen:
@@ -119,6 +160,7 @@ class ApksimScreen:
     def __init__(self, call):
         self.call = call
         self.size = (1080, 2400)  # until the first `ui tree` gives the display
+        self.display: tuple[int, int] | None = None
 
     def ok(self, cmd, good: str = "ok"):
         """Only the command's whole known good answer (a regex) counts as done (A34): anything else is an error."""
@@ -127,50 +169,43 @@ class ApksimScreen:
             raise flowrun.ScreenError(f"{cmd.split()[0]}: unexpected answer {line[:120]!r}")
         return line
 
+    # what the accessibility nodes do not give: a selector on it is UNSUPPORTED here (the enabled state; a parent
+    # match has no live test yet); hints are not read at all
+    unverified = frozenset({"containsChild", "enabled"})
+
     def nodes(self) -> list[flowrun.Node]:
+        """The screen's elements, from the accessibility nodes alone: `ui tree` can show a screen that is gone."""
         try:
-            tree = json.loads(self.call("ui tree"))
-        except ValueError:
-            raise flowrun.ScreenError("ui tree: not a tree") from None
-        if not isinstance(tree, dict) or not tree.get("windows") or not all(isinstance(w, dict) for w in tree["windows"]):
-            raise flowrun.ScreenError("ui tree: no window")  # no window is no screen, never an empty one
-        out: list[flowrun.Node] = []
-
-        def walk(n: dict, parent: int) -> None:
-            sem = n.get("semantics") or {}
-            b = n.get("bounds") or [0, 0, 0, 0]
-            hidden = n.get("visibility") not in (None, "visible") or n.get("placed") is False
-            checked = n.get("checked", sem.get("checked"))
-            me = len(out)
-            if not hidden:
-                out.append(flowrun.Node(
-                    text=str(n.get("text") or sem.get("text") or ""), desc=str(n.get("desc") or sem.get("desc") or ""),
-                    hint=str(n.get("hint") or ""), id=str(n.get("resId") or "").rsplit("/", 1)[-1] or str(sem.get("testTag") or ""),
-                    bounds=tuple(int(x) for x in b[:4]), clickable=bool(n.get("clickable") or sem.get("clickable")),
-                    enabled=n.get("enabled", sem.get("enabled", True)) is not False,
-                    checked=checked if isinstance(checked, bool) else None, parent=parent))
-            for k in n.get("children") or []:
-                walk(k, me if not hidden else parent)
-
-        disp = tree.get("display")
-        try:
-            self.size = (int(disp["width"]), int(disp["height"]))
-        except (TypeError, KeyError, ValueError):
+            disp = json.loads(self.call("ui tree")).get("display")
+            size = (int(disp["width"]), int(disp["height"]))
+        except (ValueError, AttributeError, TypeError, KeyError):
             raise flowrun.ScreenError("ui tree: no display size") from None
-        if min(self.size) <= 0:
-            raise flowrun.ScreenError(f"ui tree: a display of {self.size[0]}x{self.size[1]}")
-        for w in tree.get("windows") or []:
-            walk(w, -1)
-        w, h = self.size
-        if not any(n.bounds[2] > max(n.bounds[0], 0) and n.bounds[3] > max(n.bounds[1], 0) and n.bounds[0] < w
-                   and n.bounds[1] < h for n in out):  # a real screen has a root on the display
-            raise flowrun.ScreenError("ui tree: no element on the display")
+        if min(size) <= 0:
+            raise flowrun.ScreenError(f"ui tree: a display of {size[0]}x{size[1]}")
+        out = a11y_nodes(self.call("nodes tree"))
+        if out is None:
+            raise flowrun.ScreenError("nodes tree: not in a known form")
+        w, h = size
+        # review r5: a display size that does not hold every visible node is an old one; a smaller one would hide nodes
+        if bad := next((n for n in out if n.bounds != (0, 0, 0, 0) and not (
+                0 <= n.bounds[0] <= n.bounds[2] <= w and 0 <= n.bounds[1] <= n.bounds[3] <= h)), None):
+            raise flowrun.ScreenError(f"ui tree: a display of {w}x{h} does not hold the visible node at {bad.bounds}")
+        if not any(n.bounds[2] > n.bounds[0] and n.bounds[3] > n.bounds[1] for n in out):  # a real screen shows something
+            raise flowrun.ScreenError("nodes tree: no visible element")
+        # review r6: a larger old display would aim point taps wrong. It is trusted once, when the first screen's
+        # largest window fills it (the app's first screen, seen live), and may not change after.
+        if self.display is None:
+            roots = [n.bounds for n in out if n.parent == -1 and n.bounds != (0, 0, 0, 0)]
+            if max(roots, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), default=None) != (0, 0) + size:
+                raise flowrun.ScreenError(f"ui tree: no window fills the display of {w}x{h} on the first screen")
+            self.display = size
+        elif size != self.display:
+            raise flowrun.ScreenError(f"ui tree: the display changed from {self.display[0]}x{self.display[1]} to {w}x{h}")
+        self.size = size
         return out
 
     def tap(self, x, y, long=False):
-        if long:
-            raise flowrun.Unsupported("longPressOn: no apksim form for a long press is known yet")
-        self.ok(f"tap {x} {y}")
+        self.ok(f"swipe {x} {y} {x} {y} {LONG_PRESS_MS}" if long else f"tap {x} {y}")
         self.settle()
 
     def swipe(self, x1, y1, x2, y2, ms):
@@ -178,13 +213,16 @@ class ApksimScreen:
         self.settle()
 
     def settle(self):
-        try:  # the app is quiet again; a screen that keeps moving (a card flight) is not an error
-            self.ok("settle 3000 300", r"settled in \d+ ms")
+        """The app is quiet again; a screen that keeps moving (a card flight) is not an error. Only the timeout itself,
+        whole, with a reason seen live on 0.102.0 (22 Dec) is forgiven: any other answer fails."""
+        try:
+            line = self.call("settle 3000 300")
+            ok = re.fullmatch(r"settled in \d+ ms", line) or settle_timed_out(line)
         except flowrun.ScreenError as e:
-            # only the timeout itself, whole, with the one reason seen live on 0.102.0 (22 Dec); any other reason fails
-            # the Channel raises on the bare "error: ..." line; ok() wraps any other answer: both shapes, whole
-            if not any(re.fullmatch(f, str(e)) for f in (SETTLE_TIMEOUT, f"settle: unexpected answer '{SETTLE_TIMEOUT}'")):
-                raise
+            line = str(e)  # the Channel raises on an "error: ..." line, whole
+            ok = settle_timed_out(line)
+        if not ok:
+            raise flowrun.ScreenError(f"settle: unexpected answer {line[:120]!r}")
 
     def type(self, text):
         self.ok("type " + text)
