@@ -10,7 +10,7 @@ import yaml
 
 from . import yamlio
 from .actions import QUOTE, ActionError, to_commands, to_selector
-from .drivers.maestro import FILL, FILL_AT
+from .drivers.maestro import FILL, FILL_AT, fill_unsure
 from .appmap import KINDS, AppMap, Rule
 from .drivers import DRIVERS
 from .journey import YAML_WORDS, Journey, load_journeys
@@ -378,6 +378,9 @@ class Pack:
             return
         if gone := [str(k) for k in fill if k not in {m[2] for m in FILL_AT.finditer(text)}]:
             self.errors.append(f"{at}: flow {a['path']} has no line `key: ${{NAME}}` for fill {', '.join(gone)}")
+        if unsure := fill_unsure(text, {str(k) for k in fill} - set(gone)):
+            self.errors.append(f"{at}: flow {a['path']}: fill {', '.join(unsure)} is inside quoted or block text, or the "
+                               "file does not parse: fill only plain `key: ${NAME}` lines")
         app = head.get("appId") if isinstance(head, dict) else None
         if isinstance(app, str) and "${" not in app and app not in (self.app, *self.app_packages):
             self.errors.append(f"{at}: flow {a['path']} is for {app}, the pack is for {self.app}: its crashes "

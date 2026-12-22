@@ -86,8 +86,7 @@ def test_a_flow_that_takes_too_long_fails_without_its_env_in_the_message(flows, 
 
 
 FILLED = ("appId: {app}\n---\n- swipe:\n    start: ${{P}}\n    end: \\${{P}}\n- launchApp:\n    arguments:\n"
-          "      n: ${{N}}  # a number\n      m: {{k: ${{N}}}}\n      t: \"${{N}}\"\n"
-          "- evalScript: ${{output.x = '${{N}}' + ${{Q}}}}\n- inputText: ${{Q}}\n")
+          "      n: ${{N}}  # a number\n      t: \"${{N}}\"\n- evalScript: ${{output.x = '${{N}}' + ${{Q}}}}\n- inputText: ${{Q}}\n")
 
 
 def fill_flow(flows, tmp_path, monkeypatch, script, fill):
@@ -106,7 +105,7 @@ def fill_flow(flows, tmp_path, monkeypatch, script, fill):
 def test_fill_writes_numbers_and_points_into_a_copy_next_to_the_flow(flows, tmp_path, monkeypatch):
     out = fill_flow(flows, tmp_path, monkeypatch, "", {"P": "10, 20", "N": "7"})
     assert out.status == "passed", out.message
-    # only whole `key: ${NAME}` values: \${P}, the quoted, {...} and script ${N}, and ${Q} (an env name) stay
+    # only plain `key: ${NAME}` lines: \${P}, the quoted and script ${N} and ${Q} (an env name) stay
     assert (tmp_path / "seen").read_text() == FILLED.format(app=APP).replace("start: ${P}", "start: 10, 20").replace(
         "n: ${N}", "n: 7")
     args = (tmp_path / "args").read_text().splitlines()
@@ -116,20 +115,35 @@ def test_fill_writes_numbers_and_points_into_a_copy_next_to_the_flow(flows, tmp_
     assert sorted(x.name for x in (flows / "team").iterdir()) == ["buy.yaml", "fill.yaml"]  # the copy is gone
 
 
-@pytest.mark.parametrize("script, says", [('echo "Pay is not visible"; exit 1', "Pay is not"), ("exec sleep 30", "no result in")])
+@pytest.mark.parametrize("script, says", [('echo "no swipe at 10, 20"; exit 1', "no swipe at •••"),
+                                          ("exec sleep 30", "no result in")])
 def test_a_failed_or_slow_filled_flow_leaves_no_copy(flows, tmp_path, monkeypatch, script, says):
     monkeypatch.setattr("journeys.runner.FLOW_TIMEOUT_S", 1)
     out = fill_flow(flows, tmp_path, monkeypatch, script, {"P": "10, 20", "N": "3"})
-    assert out.status == "failed" and says in out.message
+    assert out.status == "failed" and says in out.message and "10, 20" not in out.message
     assert sorted(x.name for x in (flows / "team").iterdir()) == ["buy.yaml", "fill.yaml"]
 
 
-def test_the_driver_refuses_a_fill_value_of_another_shape_and_writes_nothing(tmp_path):
+@pytest.mark.parametrize("text, fill, says", [
+    ("- swipe:\n    start: ${P}\n", {"P": "1\n- x"}, "fill P: a whole number"),
+    ("- evalScript: |\n    ${output.m = `\n    count: ${P}\n    `}\n", {"P": "1"}, "fill P: not only plain"),
+])
+def test_the_driver_refuses_what_it_cannot_fill_safely_and_writes_nothing(tmp_path, text, fill, says):
     from journeys.drivers.maestro import filled
-    (tmp_path / "f.yaml").write_text("- swipe:\n    start: ${P}\n")
-    with pytest.raises(DriverError, match="fill P: a whole number"):
-        filled(tmp_path / "f.yaml", {"P": "1\n- x"})
+    (tmp_path / "f.yaml").write_text(text)
+    with pytest.raises(DriverError, match=says):
+        filled(tmp_path / "f.yaml", fill)
     assert [x.name for x in tmp_path.iterdir()] == ["f.yaml"]
+
+
+@pytest.mark.parametrize("text", [
+    "- evalScript: |\n    ${output.m = `\n    count: ${A}\n    `}\n",  # a script in block text
+    "- swipe:\n    start: ${A}\n- inputText: \"a\n    count: ${A}\n    b\"\n",  # quoted text over three lines
+])
+def test_validate_refuses_a_fill_line_that_is_inside_text(flows, text):
+    (flows / "team" / "f.yaml").write_text(f"appId: {APP}\n---\n{text}")
+    (e,) = journey(flows, {"flow": {"path": "team/f.yaml", "fill": {"A": "1"}}}).errors
+    assert "fill A is inside" in e
 
 
 @pytest.mark.parametrize("arg, error", [
@@ -148,11 +162,13 @@ def test_the_driver_refuses_a_fill_value_of_another_shape_and_writes_nothing(tmp
     ({"path": "team/esc.yaml", "fill": {"A": "1"}}, "has no line `key: ${NAME}` for fill A"),
     ({"path": "team/fill.yaml", "env": {"A": "1"}, "fill": {"A": "1"}}, "A is in env and in fill"),
     ({"path": "team/buy.yaml", "fill": {"A": "1"}}, "has no line `key: ${NAME}` for fill A"),
+    ({"path": "team/suffix.yaml", "fill": {"A": "1"}}, "has no line `key: ${NAME}` for fill A"),
 ])
 def test_validate_checks_a_flow_step(flows, arg, error):
     (flows / "team" / "other.yaml").write_text("appId: com.other\n---\n- back\n")
     (flows / "team" / "bad.yaml").write_text("appId: [\n---\n- back\n")
     (flows / "team" / "fill.yaml").write_text(f"appId: {APP}\n---\n- swipe:\n    start: ${{A}}\n")
+    (flows / "team" / "suffix.yaml").write_text(f"appId: {APP}\n---\n- swipe:\n    start: ${{A}}#x\n")
     (flows / "team" / "esc.yaml").write_text(f"appId: {APP}\n---\n- inputText: \\${{A}}\n- swipe: {{start: ${{A}}}}\n# a: ${{A}}\n")
     (e,) = journey(flows, {"flow": arg}).errors
     assert error in e and "buy.yaml:" in e

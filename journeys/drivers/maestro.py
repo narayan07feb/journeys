@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import yaml
+
 
 from ..actions import ActionError, dump, escape, keep_scripts
 from ..regex_parity import JAVA, check
@@ -100,12 +102,35 @@ def flow_text(app: str, commands: list) -> str:
     return f"appId: {app}\n---\n" + dump(keep_scripts([to_maestro(c) for c in commands]))
 
 
-# A flow step's fill value: a whole number or a point "x,y" in pixels, written in the pack (never from ${...}, so never a
-# secret). These are the two shapes Maestro reads while it parses a flow, before -e values are known.
+# A flow step's fill value: a whole number or a point "x,y" in pixels, written in the journey (never ${...}). These are
+# the two shapes Maestro reads while it parses a flow, before -e values are known.
 FILL = r"\d+|\d+, ?\d+"
-# Where a fill goes: a line whose whole value is ${NAME} (`start: ${FROM}`, `- count: ${N}  # note`). Never inside
-# quotes, a {...} map or a ${...} script, so neither YAML's shape nor a script changes.
-FILL_AT = re.compile(r"^([ \t]*(?:- +)?[\w.-]+: +)\$\{(\w+)\}([ \t]*(?:#.*)?)$", re.M)
+# Where a fill goes: a line whose whole value is ${NAME} (`start: ${FROM}`, `- count: ${N}  # note`).
+FILL_AT = re.compile(r"^([ \t]*(?:- +)?[\w.-]+: +)\$\{(\w+)\}((?:[ \t]+#.*)?[ \t]*)$", re.M)
+
+
+def fill_unsure(text: str, names) -> list[str]:
+    """The names whose FILL_AT lines are not exactly the lines where YAML reads a plain ${NAME} value: one sits in a
+    script, in quoted or block text, or the file does not parse. Fill writes none of those, so no script or text changes."""
+    want, at, seen = {f"${{{n}}}": n for n in names}, {}, {}
+    for m in FILL_AT.finditer(text):
+        if m[2] in names:
+            at.setdefault(m[2], set()).add(text.count("\n", 0, m.start()))
+
+    def walk(node) -> None:
+        if isinstance(node, yaml.ScalarNode) and node.style is None and node.value in want:
+            seen.setdefault(want[node.value], set()).add(node.start_mark.line)
+        for ch in node.value if isinstance(node, (yaml.SequenceNode, yaml.MappingNode)) else ():
+            for n in ch if isinstance(ch, tuple) else (ch,):
+                walk(n)
+
+    try:
+        for doc in yaml.compose_all(text, Loader=yaml.SafeLoader):
+            if doc is not None:
+                walk(doc)
+    except yaml.YAMLError:
+        return sorted(names)
+    return sorted(n for n in names if at.get(n) != seen.get(n))
 
 
 def filled(path: Path, fill: dict[str, str]) -> Path:
@@ -114,7 +139,9 @@ def filled(path: Path, fill: dict[str, str]) -> Path:
     if bad := [k for k, v in fill.items() if not re.fullmatch(FILL, v)]:
         raise DriverError(f"flow fill {', '.join(bad)}: a whole number or a point x,y in pixels, nothing else")
     try:
-        text = FILL_AT.sub(lambda m: m[1] + fill[m[2]] + m[3] if m[2] in fill else m[0], path.read_text(encoding="utf-8"))
+        if unsure := fill_unsure(text := path.read_text(encoding="utf-8"), set(fill)):
+            raise DriverError(f"flow {path.name}: fill {', '.join(unsure)}: not only plain `key: ${{NAME}}` lines")
+        text = FILL_AT.sub(lambda m: m[1] + fill[m[2]] + m[3] if m[2] in fill else m[0], text)
         fd, name = tempfile.mkstemp(prefix=f".{path.stem}.journeys-", suffix=path.suffix, dir=path.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -170,9 +197,10 @@ class MaestroDriver(AdbDriver):
         """The file runs where it is: its runFlow and runScript paths start at its own folder. fill values are written
         into a copy of it first (see filled); env values reach Maestro with -e."""
         given = [x for k, v in env.items() for x in ("-e", f"{k}={v}")]
-        run = filled(path, fill) if fill else path
-        try:
-            return self._result(self._run("test", *given, str(run), timeout=timeout_s), env.values())
+        run = path
+        try:  # filled inside it: a stop right after the copy is made still removes it
+            run = filled(path, fill) if fill else path
+            return self._result(self._run("test", *given, str(run), timeout=timeout_s), [*env.values(), *(fill or {}).values()])
         finally:
             if run != path:
                 run.unlink(missing_ok=True)

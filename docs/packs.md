@@ -227,10 +227,10 @@ the flow runs). `timeout_s` is 600 when not given. A journey with only flow step
 Maestro reads some values while it parses the file, before `-e` values are known: a swipe's `start` and `end` in
 pixels, and a launch argument (from `-e` it is always text, never a number). For those, use `fill`: each line of
 the file whose whole value is `${NAME}` (`start: ${FROM}`, `count: ${COUNT}`) gets the value, in a hidden copy
-next to the file (`.<name>.journeys-*.yaml`, removed after the run), and Maestro runs the copy. A `${NAME}` in
-quotes, in a `{...}` map or in a script is left as written, as is `\${NAME}`. A fill value is a quoted whole number
-or point `x,y` in pixels, written in the journey (not `${...}`, so never a secret). Only the file itself is filled,
-not the files it runs with `runFlow`. The copy needs a folder Journeys can write to.
+next to the file (`.<name>.journeys-*.yaml`, removed after the run), and Maestro runs the copy. The key is a plain
+name. A `${NAME}` anywhere else (in quotes, in a script, `\${NAME}`) stays as written; a `key: ${NAME}` line inside
+quoted or block text is refused. A fill value is a quoted whole number or point `x,y` in pixels, written in the journey (not `${...}`).
+It is written to disk: put no secret in fill. Only the file itself is filled, not the files it runs with `runFlow`. The copy needs a folder Journeys can write to.
 
 ### Crashes and ANRs
 
