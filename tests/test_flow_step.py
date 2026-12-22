@@ -210,8 +210,13 @@ def test_launch_default_only_changes_for_a_journey_with_only_flows(flows):
     assert journey(flows, f, {"see": "Hi"}).journeys["buy"].launch
     assert journey(flows, f, start={"launch": True}).journeys["buy"].launch
     assert journey(flows, f, start={"clear_state": True}).journeys["buy"].launch
-    assert not journey(flows, {"hook": "note"}, f).journeys["buy"].launch  # a hook sets up the phone first
-    assert journey(flows, {"hook": "note"}).journeys["buy"].launch  # no flow: Journeys starts the app
+    h = {"hook": "note"}
+    assert not journey(flows, h, f).journeys["buy"].launch  # a hook sets up the phone first
+    assert not journey(flows, h, h, f, f, start="auto").journeys["buy"].launch
+    for steps, start in [((h,), None), ((f, h), None), ((f, h, f), None), ((h, f, h), None), ((h, f), "restart"),
+                         ((h, f), "clean"), ((h, f), {}), ((h, f), {"clear_state": False}), ((h, {"see": "Hi"}, f), None)]:
+        j = journey(flows, *steps, **({} if start is None else {"start": start})).journeys["buy"]
+        assert j.launch, (steps, start)  # Journeys starts the app: a hook after a flow, or a start asked for
 
 
 def test_a_hook_before_a_flow_runs_first_with_the_serial_and_no_launch(flows, tmp_path, monkeypatch):

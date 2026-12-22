@@ -189,7 +189,7 @@ steps:
   once, with its data kept, and walks from there. Still lost, the journey fails and names the screen. The first `expect`
   is then a place to go to: to check which screen a launch opens, use `restart` and run with `--no-heal`.
 - It also restarts when the first step is neither `expect` nor `goto`, and after any hook in the same run (the app may
-  read at its start what the hook changed). It cannot see a change made before the run: use `restart` when that matters,
+  read at its start what the hook changed). Not when the steps are hooks and then only flows: the flow starts the app. It cannot see a change made before the run: use `restart` when that matters,
   or when the journey needs a fresh screen (scroll position, half-filled fields).
 - `start: restart` always restarts the app and keeps its data. `start: clean` clears its data too.
 - `start: {launch: false}` leaves the app as it is. The older maps still work: `{launch: true}` is `restart`,
@@ -198,8 +198,8 @@ steps:
   the one in front must be `app` or in `app_packages`. The same holds when healing walks on from an `expect`. A permission
   dialog is another app: list its package in `app_packages` when the map has its screen.
 
-Each result says how it started: `current`, `restart`, `clean`, or `none` (Journeys did not start the app). A run never
-installs or uninstalls the app. `journeys install` skips a plain `adb -s {serial} install [-r -t -d -g] X.apk` step when the device already has
+Each result says how it started: `current`, `restart`, `clean`, or `none` (Journeys did not start the app). Journeys
+itself never installs or uninstalls the app during a run; a pack's hook may. `journeys install` skips a plain `adb -s {serial} install [-r -t -d -g] X.apk` step when the device already has
 that very file (same SHA-256). It runs every other step, and installs when it cannot tell (split APKs, `--user`, a Gradle task).
 
 Each result also has the app's `build`, read at the journey's start: `version_name`, `version_code` and the `sha256` of the
@@ -221,8 +221,8 @@ steps:
 `flow` runs the file with `maestro test` where it is, so its runFlow files, scripts and launch arguments work. It
 needs `driver: maestro`. Put a secret in the pack's `env:` and pass it as `${NAME}`: only those are masked everywhere.
 `env` values reach Maestro with `-e` (they show in this computer's process list while
-the flow runs). `timeout_s` is 600 when not given. A journey with only flow steps, or flow and hook steps, does not
-launch the app first (`start: restart` or `start: clean` does). So a hook can set up the phone before the flow, for
+the flow runs). `timeout_s` is 600 when not given. A journey with only flow steps, or (with no `start:` or `start: auto`)
+hooks and then only flow steps, does not launch the app first (`start: restart` or `start: clean` does). So a hook can set up the phone before the flow, for
 example a new install: it gets the device as `JOURNEYS_SERIAL` and the app as `JOURNEYS_APP`, and has 300 s. The
 journey's `build` is read before its steps, so after such a hook it names the build that was there before. Journeys does not heal inside a flow, and cannot export or sync such a journey.
 
