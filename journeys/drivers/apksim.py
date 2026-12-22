@@ -41,13 +41,14 @@ def apksim_state() -> Path:
 def instances(state: Path) -> list[dict]:
     """Running instances: pid, port and the owner apksim wrote for each."""
     out = []
-    for f in (state / "tmp").glob("*/control.port"):
+    for f in [d / "control.port" for d in (state / "tmp").glob("*") if d.is_dir()]:
         try:
             pid = int(f.parent.name)
             os.kill(pid, 0)
             info = dict(ln.split("=", 1) for ln in (f.parent / "launch.info").read_text().splitlines() if "=" in ln) \
                 if (f.parent / "launch.info").exists() else {}
-            out.append({"pid": pid, "port": int(f.read_text().strip()), "owner": info.get("owner", "")})
+            port = int(f.read_text().strip()) if f.exists() else 0  # 0: still starting, but it counts
+            out.append({"pid": pid, "port": port, "owner": info.get("owner", "")})
         except (OSError, ValueError):
             continue
     return out
@@ -97,7 +98,7 @@ class Channel:
         if not line:
             raise flowrun.ScreenError("apksim closed its control port (did the app stop?)")
         line = line.rstrip("\n")
-        if line.startswith(("error", "unknown command", "usage")):  # a form apksim does not take is never a success
+        if line.lower().startswith(("error", "unknown command", "usage", "failed")):
             raise flowrun.ScreenError(line)
         return line
 
@@ -116,8 +117,20 @@ class ApksimScreen:
         self.call = call
         self.size = (1080, 2400)  # until the first `ui tree` gives the display
 
+    def ok(self, cmd, *good):
+        """Only one of the command's known good answers counts as done (A34): anything else is an error."""
+        line = self.call(cmd)
+        if not line.startswith(good or ("ok",)):
+            raise flowrun.ScreenError(f"{cmd.split()[0]}: unexpected answer {line[:120]!r}")
+        return line
+
     def nodes(self) -> list[flowrun.Node]:
-        tree = json.loads(self.call("ui tree"))
+        try:
+            tree = json.loads(self.call("ui tree"))
+        except ValueError:
+            raise flowrun.ScreenError("ui tree: not a tree") from None
+        if not isinstance(tree, dict) or not tree.get("windows"):  # no window is no screen, never an empty one
+            raise flowrun.ScreenError("ui tree: no window")
         out: list[flowrun.Node] = []
 
         def walk(n: dict, parent: int) -> None:
@@ -146,44 +159,51 @@ class ApksimScreen:
     def tap(self, x, y, long=False):
         if long:
             raise flowrun.Unsupported("longPressOn: no apksim form for a long press is known yet")
-        self.call(f"tap {x} {y}")
+        self.ok(f"tap {x} {y}")
         self.settle()
 
     def swipe(self, x1, y1, x2, y2, ms):
-        self.call(f"swipe {x1} {y1} {x2} {y2} {ms}")
+        self.ok(f"swipe {x1} {y1} {x2} {y2} {ms}")
         self.settle()
 
     def settle(self):
         try:  # the app is quiet again; a screen that keeps moving (a card flight) is not an error
-            self.call("settle 3000 300")
+            self.ok("settle 3000 300", "settled")
         except flowrun.ScreenError as e:
             if "not settled" not in str(e):
                 raise
 
     def type(self, text):
-        self.call("type " + text)
+        self.ok("type " + text)
 
     def key(self, name):
-        self.call("back" if name == "back" else "home" if name == "home" else "key " + name.upper().replace(" ", "_"))
+        self.ok("back" if name == "back" else "home" if name == "home" else "key " + name.upper().replace(" ", "_"))
         self.settle()
 
     def hide_keyboard(self):
         raise flowrun.Unsupported("hideKeyboard: no apksim command for it is known yet")
 
+    app = ""
+
     def launch(self, app, stop, clear, arguments):
         if clear or arguments:
             raise flowrun.Unsupported("launchApp clearState or arguments: no apksim form for them is known yet (A36)")
-        self.call("restart")
+        if self.app and app != self.app:
+            raise flowrun.Unsupported(f"launchApp {app}: the simulator runs only {self.app}")
+        if not stop:
+            raise flowrun.Unsupported("launchApp stopApp: false: apksim can only restart the app")
+        self.ok("restart", "restarted", "ok")
 
     def stop(self, app):
         raise flowrun.Unsupported("stopApp: apksim's stop ends the instance, not only the app")
 
     def shot(self, path):
-        self.call(f"shot {path}")
+        self.ok(f"shot {path}")
 
 
 class ApksimDriver(Driver):
     log_delay_s = 1.0
+    simulator = True  # the runner refuses a set's hooks on it
 
     def __init__(self, apk: Path, work: Path, timeout_s: int = 3600):
         self.apk, self.work, self.timeout_s = Path(apk), Path(work), timeout_s
@@ -225,6 +245,7 @@ class ApksimDriver(Driver):
             port = self._wait_ready(state)
             self.channel = Channel(port)
             self.screen = ApksimScreen(self.channel)
+            self.screen.app = app_id
         except BaseException:
             self.stop()
             raise
@@ -234,7 +255,7 @@ class ApksimDriver(Driver):
         while time.monotonic() < end:
             if self.proc.poll() is not None:
                 raise DriverError(f"apksim stopped before the app's first frame: see {self.log}")
-            mine = [i for i in instances(state) if i["owner"] == self.owner]
+            mine = [i for i in instances(state) if i["owner"] == self.owner and i["port"]]
             if mine and "first-frame" in self.log.read_text(errors="replace"):
                 return mine[0]["port"]
             time.sleep(1)

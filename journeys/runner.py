@@ -80,6 +80,8 @@ class Runner:
     def run_all(self, journeys: list[Journey], target: str | None = None) -> list[JourneyOutcome]:
         """`target`: the set being run; its before: hooks run once first, its after: hooks always last."""
         hooks, self._target = self.pack.set_hooks(target), target
+        if getattr(self.driver, "simulator", False) and (hooks.get("before") or hooks.get("after")):
+            raise DriverError(f"set {target} has before: or after: hooks: hooks reach a device, and a simulator has none")
         outs: list[JourneyOutcome] = []
         try:
             try:

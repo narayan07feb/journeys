@@ -30,9 +30,9 @@ KEYS = {
     "extendedWaitUntil": {"visible", "notVisible", "timeout", "optional"},
     "assertVisible": SELECTOR | {"optional"},
     "assertNotVisible": SELECTOR | {"optional"},
-    "tapOn": SELECTOR | {"point", "optional", "retryTapIfNoChange", "repeat", "waitToSettleTimeoutMs"},
+    "tapOn": SELECTOR | {"point", "optional", "retryTapIfNoChange", "repeat"},
     "longPressOn": SELECTOR | {"point", "optional"},
-    "scrollUntilVisible": {"element", "direction", "timeout", "optional", "speed", "visibilityPercentage", "centerElement"},
+    "scrollUntilVisible": {"element", "direction", "timeout", "optional"},
     "swipe": {"start", "end", "direction", "duration"},
     "inputText": {"text"},
     "hideKeyboard": set(),
@@ -161,15 +161,15 @@ def _walk(path: Path, cmds, seen) -> list[str]:
             continue
         if isinstance(arg, dict):
             out += [f"{at}.{k}" for k in arg if k not in KEYS[name]]
-            for k in ("below", "above", "containsChild"):
-                if isinstance(arg.get(k), dict):
-                    out += [f"{at}.{k}.{kk}" for kk in arg[k] if kk not in SELECTOR]
+            if name in SELECTOR_COMMANDS:
+                out += _bad_selector(arg, at, top=True)
             for k in ("visible", "notVisible", "element"):
-                if isinstance(arg.get(k), dict):
-                    out += [f"{at}.{k}.{kk}" for kk in arg[k] if kk not in SELECTOR]
+                out += _bad_selector(arg.get(k), f"{at}.{k}")
             for k in ("when", "while"):
                 if isinstance(arg.get(k), dict):
                     out += [f"{at}.{k}.{kk}" for kk in _keys(arg[k]) if kk not in CONDITION]
+                    for kk in ("visible", "notVisible"):
+                        out += _bad_selector(arg[k].get(kk), f"{at}.{k}.{kk}")
             if "commands" in arg:
                 out += _walk(path, arg["commands"], seen)
             if isinstance(arg.get("file"), str):
@@ -178,6 +178,20 @@ def _walk(path: Path, cmds, seen) -> list[str]:
             out += unsupported(path.parent / arg, seen)
         elif name == "pressKey" and str(arg).lower() not in KEY_NAMES:
             out.append(f"{at} {arg}: key not implemented")
+    return out
+
+
+SELECTOR_COMMANDS = {"assertVisible", "assertNotVisible", "tapOn", "longPressOn", "copyTextFrom"}
+
+
+def _bad_selector(sel, at: str, top: bool = False) -> list[str]:
+    """Selector keys this reader does not match on, at any depth (below:, above:, containsChild:)."""
+    if not isinstance(sel, dict):
+        return []
+    own = KEYS[at.rsplit(": ", 1)[-1]] if top else SELECTOR
+    out = [f"{at}.{k}" for k in sel if k not in own]
+    for k in ("below", "above", "containsChild"):
+        out += _bad_selector(sel.get(k), f"{at}.{k}")
     return out
 
 
@@ -190,12 +204,15 @@ def _keys(c: dict) -> list:
 
 _NODE_JS = r"""
 const vm = require('vm'); let s = ''; process.stdin.on('data', d => s += d).on('end', () => {
-  const q = JSON.parse(s); const ctx = Object.assign(Object.create(null), q.env,
-    {output: q.output, maestro: {copiedText: q.copied}});
-  let r; try { r = {value: vm.runInNewContext(q.expr, ctx, {timeout: 2000})}; } catch (e) { r = {error: String(e)}; }
-  if ('value' in r) { r.truthy = !!r.value; r.text = r.value === undefined ? 'undefined' : r.value === null ? 'null'
-    : typeof r.value === 'object' ? JSON.stringify(r.value) : String(r.value); delete r.value; }
-  r.output = ctx.output; process.stdout.write(JSON.stringify(r)); });
+  const box = Object.create(null); box.__q = s;  // no prototype, only text: no object in the context leads out
+  const ctx = vm.createContext(box);
+  const js = "(() => { const q = JSON.parse(__q); delete globalThis.__q; for (const k in q.env) globalThis[k] = q.env[k];" +
+    " globalThis.output = q.output; globalThis.maestro = {copiedText: q.copied}; let r;" +
+    " try { const v = (0, eval)(q.expr); r = {truthy: !!v, text: v === undefined ? 'undefined' : v === null ? 'null'" +
+    " : typeof v === 'object' ? JSON.stringify(v) : String(v)}; } catch (e) { r = {error: String(e)}; }" +
+    " r.output = globalThis.output; return JSON.stringify(r); })()";
+  let out; try { out = vm.runInContext(js, ctx, {timeout: 2000}); } catch (e) { out = JSON.stringify({error: String(e)}); }
+  process.stdout.write(typeof out === 'string' ? out : JSON.stringify({error: 'no answer'})); });
 """
 
 
@@ -300,7 +317,10 @@ class Flow:
         a = arg if isinstance(arg, dict) else {}
         if bad := [k for k in a if k not in KEYS[name]]:
             raise Unsupported(f"{name}.{bad[0]}: option not implemented")
-        getattr(self, "_" + name)(arg)
+        try:
+            getattr(self, "_" + name)(arg)
+        except (AttributeError, TypeError, ValueError, KeyError) as e:  # a shape this reader does not take
+            raise Unsupported(f"{name} {json.dumps(arg, default=str)[:60]}: {type(e).__name__}: {e}") from None
 
     def _launchApp(self, arg) -> None:
         a = arg if isinstance(arg, dict) else {}
@@ -410,7 +430,11 @@ class Flow:
         n = int(self.js.text(a["times"])) if "times" in a else None
         i = 0
         while (n is None or i < n) and ("while" not in a or self._cond(a["while"])):
+            if self.clock() > self.deadline:
+                raise FlowFailed("the flow's time is up")
             self._all(a.get("commands") or [])
+            if not a.get("commands"):
+                self.sleep(POLL_S)  # an empty loop still waits: no busy spin until the deadline
             i += 1
 
     def _runFlow(self, arg) -> None:
@@ -539,8 +563,12 @@ class Flow:
         on = [(i, n) for i, n in enumerate(nodes) if n.bounds[2] > 0 and n.bounds[3] > 0 and n.bounds[0] < w and n.bounds[1] < h
               and n.bounds[2] > n.bounds[0] and n.bounds[3] > n.bounds[1]]
         s = {"text": sel} if not isinstance(sel, dict) else sel
+        if bad := [k for k in s if k not in SELECTOR | {"optional", "point", "retryTapIfNoChange", "repeat"}]:
+            raise Unsupported(f"selector key {bad[0]}")
         if not any(k in s for k in ("text", "id", "below", "above", "containsChild", "checked", "enabled")):
             raise Unsupported(f"selector {sel!r} names nothing this reader can match")
+        if any(k in s and not str(s[k]).strip() for k in ("text", "id")):
+            raise Unsupported(f"selector {sel!r}: an empty text or id")
         out = []
         for me, n in on:
             if "text" in s and not any(text_matches(self.js.text(s["text"]), t) for t in (n.text, n.desc, n.hint) if t):

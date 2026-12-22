@@ -255,9 +255,13 @@ def test_javascript_output_copied_text_and_assert_true(tmp_path):
 
 @pytest.mark.skipif(not HAS_NODE, reason="node is not installed")
 def test_javascript_has_no_require_or_process(tmp_path):
-    for expr in ("require('fs')", "process.env", "this.constructor.constructor('return process')()"):
+    for expr in ("require('fs')", "process.env"):
         r = go(Stand(HOME), flow(tmp_path, f"- launchApp\n- evalScript: ${{{expr}}}\n"))
         assert not r.ok and not r.unsupported, expr
+    for way in ("this", "output", "maestro", "output.constructor"):  # every object is made inside: no way out
+        expr = f"{way}.constructor.constructor('return process')().pid"
+        r = go(Stand(HOME), flow(tmp_path, f"- launchApp\n- evalScript: ${{output.x = 1}}\n- evalScript: ${{{expr}}}\n"))
+        assert not r.ok and "process is not defined" in r.message, (way, r.message)
 
 
 def test_env_values_reach_node_on_stdin_not_its_command_line(tmp_path, monkeypatch):
@@ -293,3 +297,25 @@ def test_a_slow_screen_waits_longer_but_still_fails(tmp_path):
     c.t = 0
     r = run(s, flow(tmp_path, body.replace("Play now", "Nowhere")), APP, {}, 600, clock=c, sleep=c.sleep, slow=3)
     assert not r.ok and "after 30 s" in r.message
+
+
+def test_selector_keys_are_checked_at_any_depth_and_wrong_shapes_are_unsupported(tmp_path):
+    s = Stand(HOME, taps={("home", "Play now"): "table"})
+    for body in ["- extendedWaitUntil:\n    visible: {text: Play now, below: {text: x, width: 5}}\n",
+                 "- runFlow:\n    when:\n      visible: {text: Play now, traits: zzz}\n    commands: [{tapOn: Play now}]\n",
+                 "- repeat:\n    times: 1\n    while:\n      notVisible: {id: x, focused: true}\n    commands: [back]\n",
+                 "- scrollUntilVisible:\n    element: Play now\n    visibilityPercentage: 50\n",
+                 "- tapOn:\n    text: Play now\n    waitToSettleTimeoutMs: 100\n"]:
+        r = go(s, flow(tmp_path, "- launchApp\n" + body))
+        assert not r.ok and r.unsupported, body
+        assert s.log == [] and s.now != "table"  # nothing ran, the tap above all
+    for body in ["- swipe\n", "- tapOn:\n    text: Play now\n    index: x\n", "- scrollUntilVisible: Play now\n",
+                 "- assertNotVisible: ''\n"]:
+        r = go(Stand(HOME), flow(tmp_path, "- launchApp\n" + body))
+        assert not r.ok and r.unsupported, (body, r.message)
+
+
+def test_an_endless_while_meets_the_flow_time(tmp_path):
+    r = go(Stand(HOME), flow(tmp_path, "- launchApp\n- repeat:\n    while:\n      visible: Play now\n    commands: []\n"),
+           timeout=30)
+    assert not r.ok and "time is up" in r.message

@@ -64,7 +64,9 @@ def test_the_tree_becomes_nodes():
 
 def test_commands_and_what_is_not_known_yet():
     sent = []
-    s = ApksimScreen(lambda c: sent.append(c) or "ok")
+    s = ApksimScreen(lambda c: sent.append(c) or ("settled in 3 ms" if c.startswith("settle") else
+                                                  "restarted" if c == "restart" else "ok"))
+    s.app = "a"
     s.tap(5, 6)
     s.swipe(1, 2, 3, 4, 300)
     s.type("hi there")
@@ -78,6 +80,15 @@ def test_commands_and_what_is_not_known_yet():
             call()
     s.launch("a", True, False, {})
     assert sent[-1] == "restart"
+    for call in (lambda: s.launch("com.other", True, False, {}), lambda: s.launch("a", False, False, {})):
+        with pytest.raises(flowrun.Unsupported):
+            call()
+    for answer in ("Usage: tap <x> <y>", "Error: bad point", "failed: no such key", "maybe"):
+        with pytest.raises(flowrun.ScreenError):
+            ApksimScreen(lambda c, a=answer: a).tap(1, 2)  # only the known good answer counts
+    for tree in ("{}", '{"windows": []}', "not json"):
+        with pytest.raises(flowrun.ScreenError):
+            ApksimScreen(lambda c, t=tree: t).nodes()  # no window is no screen, never an empty one
 
 
 def test_the_channel_is_one_line_each_way():
@@ -102,7 +113,7 @@ def test_the_channel_is_one_line_each_way():
         ch("fly")  # also "unknown command: ..." is an error, not a success
     with pytest.raises(flowrun.ScreenError, match="one line"):
         ch("type a\nback")
-    with pytest.raises(flowrun.ScreenError, match="closed"):
+    with pytest.raises(flowrun.ScreenError, match="closed|stopped answering"):
         ch("again")
     ch.close()
     t.join()
@@ -191,3 +202,18 @@ def test_the_cli_needs_an_apk(tmp_path):
         apk = None
     with pytest.raises(DriverError, match="--apk"):
         make_driver("apksim", None, Args(), Store(tmp_path))
+
+
+def test_a_sets_hooks_never_run_on_a_simulator(tmp_path):
+    from journeys.runner import Runner
+
+    class Pack:
+        def set_hooks(self, target):
+            return {"before": ["reset"]}
+
+    class Sim:
+        simulator = True
+    r = Runner.__new__(Runner)
+    r.pack, r.driver = Pack(), Sim()
+    with pytest.raises(DriverError, match="hooks"):
+        r.run_all([], "smoke")
