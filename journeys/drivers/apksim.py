@@ -200,9 +200,8 @@ class ApksimScreen:
             raise flowrun.Unsupported(f"launchApp {app}: the simulator runs only {self.app}")
         if not stop:
             raise flowrun.Unsupported("launchApp stopApp: false: apksim can only restart the app")
-        # shortcut: restart's good answer is not documented (A34): only these whole forms count, so another one fails
-        # closed with the answer in the message; add it here once seen on a live instance.
-        self.ok("restart", r"ok|restarted")
+        # apksim 0.102.0 answers "ok, <the activity it started>" (seen live 22 Dec); only that whole form counts
+        self.ok("restart", r"ok, [A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+")
         self.settle()  # the old screen can answer for a moment after a restart
         self.nodes()
 

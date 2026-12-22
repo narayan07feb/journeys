@@ -66,7 +66,7 @@ def test_commands_and_what_is_not_known_yet():
     sent = []
     s = ApksimScreen(lambda c: sent.append(c) or ("settled in 3 ms" if c.startswith("settle") else
                                                   json.dumps(TREE) if c == "ui tree" else
-                                                  "restarted" if c == "restart" else "ok"))
+                                                  "ok, x.Main" if c == "restart" else "ok"))
     s.app = "a"
     s.tap(5, 6)
     s.swipe(1, 2, 3, 4, 300)
@@ -235,9 +235,17 @@ def test_settle_forgives_only_its_own_timeout():
 
 
 def test_a_restart_that_failed_or_shows_no_window_is_an_error():
-    for answers in ({"restart": "error: no activity"}, {"restart": ""}, {"restart": "ok", "ui tree": "{}"},
-                    {"restart": "maybe"}, {"restart": "ok: failed"}, {"restart": "restarted: failed"}):
+    for answers in ({"restart": "error: no activity"}, {"restart": ""}, {"restart": "ok, x.Main", "ui tree": "{}"},
+                    {"restart": "maybe"}, {"restart": "ok: failed"}, {"restart": "restarted: failed"},
+                    {"restart": "ok"}, {"restart": "ok, "}, {"restart": "ok, x.Main failed"}, {"restart": "ok, Main"}):
         s = ApksimScreen(lambda c, a=answers: a.get(c, "settled in 1 ms"))
         s.app = "a"
         with pytest.raises(flowrun.ScreenError):
             s.launch("a", True, False, {})
+
+
+def test_the_restart_answer_seen_live_counts():
+    tree = json.dumps(TREE)
+    s = ApksimScreen(lambda c: {"restart": "ok, com.example.app.MainActivity", "ui tree": tree}.get(c, "settled in 9 ms"))
+    s.app = "a"
+    s.launch("a", True, False, {})
