@@ -111,12 +111,13 @@ class Channel:
 
 # the timeout's reasons seen live on 0.102.0: a frame is wanted (22 Dec), a main-thread message due next (22 Dec 19:39,
 # "a message is due: in 1 ms, <class> <method>")
-SETTLE_TIMEOUT = r"error: not settled after \d+ ms(: a frame is wanted|: a message is due: in \d+ ms, [\w.$]+ [\w.$]+)?"
+SETTLE_TIMEOUT = (r"error: not settled after \d+ ms(: a frame is wanted"
+                  r"|: a message is due: in \d+ ms, [A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+ [A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+)?")
 # `ui tree` can be older than the screen: seen live on 0.102.0 (22 Dec), an idle screen kept a tree from before its last
 # change, and a new snapshot (a moved rev) kept the old texts. The accessibility nodes (`nodes tree`) showed the screen.
 FRESH_S = 10.0  # how long a tree may take to agree with the accessibility nodes before the read fails
 LONG_PRESS_MS = 1200  # a still swipe this long opened a long-press menu live (22 Dec); apksim has no long-press command
-A11Y_FLAGS = re.compile(r"[vscdfkK]*")  # the flag letters seen live (22 Dec): k checkable, K checked, d on cards that cannot be played
+A11Y_FLAGS = re.compile(r"(?!.*(.).*\1)[vscdfkK]*")  # the flag letters seen live (22 Dec): k checkable, K checked, d on cards that cannot be played
 A11Y_CLASS = re.compile(r"[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+")
 A11Y_BOUNDS = re.compile(r"(-?\d+),(-?\d+),(-?\d+),(-?\d+)")
 
@@ -126,13 +127,13 @@ def a11y_items(answer: str) -> list | None:
     when it is not in the form seen live on 0.102.0 (22 Dec): records "depth TAB class TAB id TAB flags TAB x1,y1,x2,y2
     TAB text TAB desc TAB", each ended by 0x1E. shortcut: a value with a tab or 0x1E in it breaks the form, so that
     screen never agrees and its read fails."""
-    if answer and not answer.endswith("\x1e"):
+    if not answer.endswith("\x1e"):  # a screen always has a root node: an empty answer is no evidence
         return None
     items = []
-    for rec in answer[:-1].split("\x1e") if answer else []:
+    for rec in answer[:-1].split("\x1e"):
         f = rec.split("\t")
         if (len(f) != 8 or f[7] or not f[0].isdigit() or not A11Y_CLASS.fullmatch(f[1]) or not A11Y_FLAGS.fullmatch(f[3])
-                or not (m := A11Y_BOUNDS.fullmatch(f[4]))):
+                or ("K" in f[3] and "k" not in f[3]) or not (m := A11Y_BOUNDS.fullmatch(f[4]))):
             return None
         item = (f[2], f[5], f[6], ("K" in f[3]) if "k" in f[3] else None)
         if item != ("", "", "", None):
@@ -233,13 +234,14 @@ class ApksimScreen:
         self.settle()
 
     def settle(self):
-        try:  # the app is quiet again; a screen that keeps moving (a card flight) is not an error
-            self.ok("settle 3000 300", r"settled in \d+ ms")
+        """The app is quiet again; a screen that keeps moving (a card flight) is not an error. Only the timeout itself,
+        whole, with a reason seen live on 0.102.0 (22 Dec) is forgiven: any other answer fails."""
+        try:
+            line = self.call("settle 3000 300")
         except flowrun.ScreenError as e:
-            # only the timeout itself, whole, with a reason seen live on 0.102.0 (22 Dec); any other reason fails
-            # the Channel raises on the bare "error: ..." line; ok() wraps any other answer: both shapes, whole
-            if not any(re.fullmatch(f, str(e)) for f in (SETTLE_TIMEOUT, f"settle: unexpected answer '{SETTLE_TIMEOUT}'")):
-                raise
+            line = str(e)  # the Channel raises on an "error: ..." line, whole
+        if not (re.fullmatch(r"settled in \d+ ms", line) or re.fullmatch(SETTLE_TIMEOUT, line)):
+            raise flowrun.ScreenError(f"settle: unexpected answer {line[:120]!r}")
 
     def type(self, text):
         self.ok("type " + text)

@@ -250,7 +250,10 @@ def test_settle_forgives_only_its_own_timeout():
                    "error: not settled after 3", "error: not settled after 3000 ms: app crashed",
                    "error: not settled after 3020 ms: a frame is wanted, app crashed",
                    "error: not settled after 3001 ms: a message is due: in 1 ms, a.b c, app crashed",
-                   "error: not settled after 3001 ms: a message is due", "error: not settled after 3001 ms: a message is due: in 1 ms"):
+                   "error: not settled after 3001 ms: a message is due", "error: not settled after 3001 ms: a message is due: in 1 ms",
+                   "error: not settled after 3001 ms: a message is due: in 1 ms, app crashed",
+                   "error: not settled after 3001 ms: a message is due: in 1 ms, ... ...",
+                   "error: not settled after 3001 ms: a frame is wanted" + " " * 120 + "app crashed"):
         with pytest.raises(flowrun.ScreenError):
             ApksimScreen(lambda c, a=answer: a).settle()
 
@@ -295,13 +298,14 @@ def test_settle_through_a_real_channel(tmp_path):
 def test_the_accessibility_nodes_count_only_in_the_form_seen_live():
     assert apksim.a11y_items(NODES) == [("com.example.app:id/play", "Play", "", None, (0, 100, 500, 200)),
                                         ("sound", "Sound", "", True, (0, 300, 1080, 400)), ("", "", "Icon", None, (10, 310, 100, 390))]
-    assert apksim.a11y_items("") == []
+    assert apksim.a11y_items("") is None  # review r3: no nodes is no evidence of an empty screen
     assert apksim.a11y_items(rec(0, "a.V", "", "ckfv", "0,1,2,3")) == [("", "", "", False, (0, 1, 2, 3))]
     assert apksim.a11y_items(rec(9, "a.V", "hand-card", "cdv", "0,1,2,3")) == [("hand-card", "", "", None, (0, 1, 2, 3))]  # live
     for answer in (NODES[:-1], NODES + "x", rec(0, "a.V", "", "v", "0,1,2", "a"), rec("x", "a.V", "", "v", "0,1,2,3", "a"),
                    rec(0, "a.V", "", "v!", "0,1,2,3", "a"), rec(0, "a.V", "", "v", "0,1,2,3", "a\tb"),
                    rec(0, "a.V", "", "v", "0,1,2,3", "a")[:-2] + "\x1e", "error: no window", "[0,1,2,3] text=\"a\" ; ",
-                   rec(0, "", "", "v", "0,1,2,3", "a"), rec(0, "a.V", "", "garbage", "0,1,2,3", "a"), rec(0, "V", "", "v", "0,1,2,3", "a")):
+                   rec(0, "", "", "v", "0,1,2,3", "a"), rec(0, "a.V", "", "garbage", "0,1,2,3", "a"), rec(0, "V", "", "v", "0,1,2,3", "a"),
+                   rec(0, "a.V", "", "vv", "0,1,2,3", "a"), rec(0, "a.V", "", "Kv", "0,1,2,3", "a")):
         assert apksim.a11y_items(answer) is None  # a form not seen live never agrees
 
 
