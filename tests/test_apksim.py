@@ -236,9 +236,12 @@ def test_a_sets_hooks_never_run_on_a_simulator(tmp_path):
 def test_settle_forgives_only_its_own_timeout():
     ApksimScreen(lambda c: "error: not settled after 3000 ms").settle()
     ApksimScreen(lambda c: "error: not settled after 3020 ms: a frame is wanted").settle()  # seen live
+    ApksimScreen(lambda c: "error: not settled after 3001 ms: a message is due: in 1 ms, a.b.c0 d.e0").settle()  # seen live
     for answer in ("error: not settled because disconnected", "error: app crashed", "settled", "settled in x ms",
                    "error: not settled after 3", "error: not settled after 3000 ms: app crashed",
-                   "error: not settled after 3020 ms: a frame is wanted, app crashed"):
+                   "error: not settled after 3020 ms: a frame is wanted, app crashed",
+                   "error: not settled after 3001 ms: a message is due: in 1 ms, a.b c, app crashed",
+                   "error: not settled after 3001 ms: a message is due", "error: not settled after 3001 ms: a message is due: in 1 ms"):
         with pytest.raises(flowrun.ScreenError):
             ApksimScreen(lambda c, a=answer: a).settle()
 
@@ -263,6 +266,7 @@ def test_settle_through_a_real_channel(tmp_path):
     """The Channel raises on an "error: ..." line itself: the settle timeout must be forgiven in that shape too."""
     for line, forgiven in (("error: not settled after 3023 ms: a frame is wanted", True),
                            ("error: not settled after 3000 ms", True),
+                           ("error: not settled after 3001 ms: a message is due: in 1 ms, a.b.c0 d.e0", True),
                            ("error: not settled after 3000 ms: app crashed", False), ("error: app crashed", False)):
         srv = socket.socket()
         srv.bind(("127.0.0.1", 0))

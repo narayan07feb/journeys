@@ -110,7 +110,9 @@ class Channel:
             pass
 
 
-SETTLE_TIMEOUT = r"error: not settled after \d+ ms(: a frame is wanted)?"
+# the timeout's reasons seen live on 0.102.0: a frame is wanted (22 Dec), a main-thread message due next (22 Dec 19:39,
+# "a message is due: in 1 ms, <class> <method>")
+SETTLE_TIMEOUT = r"error: not settled after \d+ ms(: a frame is wanted|: a message is due: in \d+ ms, [\w.$]+ [\w.$]+)?"
 # `ui tree` can be older than the screen: seen live on 0.102.0 (22 Dec), an idle screen kept a tree from before its last
 # change, and a new snapshot (a moved rev) kept the old texts. The accessibility nodes (`nodes`) showed the screen.
 FRESH_S = 10.0  # how long a tree may take to agree with the accessibility nodes before the read fails
@@ -221,7 +223,7 @@ class ApksimScreen:
         try:  # the app is quiet again; a screen that keeps moving (a card flight) is not an error
             self.ok("settle 3000 300", r"settled in \d+ ms")
         except flowrun.ScreenError as e:
-            # only the timeout itself, whole, with the one reason seen live on 0.102.0 (22 Dec); any other reason fails
+            # only the timeout itself, whole, with a reason seen live on 0.102.0 (22 Dec); any other reason fails
             # the Channel raises on the bare "error: ..." line; ok() wraps any other answer: both shapes, whole
             if not any(re.fullmatch(f, str(e)) for f in (SETTLE_TIMEOUT, f"settle: unexpected answer '{SETTLE_TIMEOUT}'")):
                 raise
