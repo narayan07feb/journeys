@@ -198,8 +198,8 @@ steps:
   the one in front must be `app` or in `app_packages`. The same holds when healing walks on from an `expect`. A permission
   dialog is another app: list its package in `app_packages` when the map has its screen.
 
-Each result says how it started: `current`, `restart`, `clean`, or `none` (Journeys did not start the app). A run never
-installs or uninstalls the app. `journeys install` skips a plain `adb -s {serial} install [-r -t -d -g] X.apk` step when the device already has
+Each result says how it started: `current`, `restart`, `clean`, or `none` (Journeys did not start the app). Journeys
+itself never installs or uninstalls the app during a run; a pack's hook may. `journeys install` skips a plain `adb -s {serial} install [-r -t -d -g] X.apk` step when the device already has
 that very file (same SHA-256). It runs every other step, and installs when it cannot tell (split APKs, `--user`, a Gradle task).
 
 Each result also has the app's `build`, read at the journey's start: `version_name`, `version_code` and the `sha256` of the
@@ -223,6 +223,18 @@ needs `driver: maestro`. Put a secret in the pack's `env:` and pass it as `${NAM
 `env` values reach Maestro with `-e` (they show in this computer's process list while
 the flow runs). `timeout_s` is 600 when not given. A journey with only flow steps does not launch the app first
 (`start: restart` or `start: clean` does). Journeys does not heal inside a flow, and cannot export or sync such a journey.
+To set up the phone before a flow, for example a new install of the app, start the journey with a hook and give it
+`start: {launch: false}`, so Journeys starts nothing and the flow starts the app:
+
+```yaml
+name: saved-games-survive
+start: {launch: false}
+steps:
+  - hook: new_install     # the pack's script: it gets JOURNEYS_SERIAL and JOURNEYS_APP, and has 300 s
+  - flow: ../app/.maestro/saves.yaml
+```
+
+The journey's `build` is read before its steps, so it names the build that was there before the hook.
 
 Maestro reads some values while it parses the file, before `-e` values are known: a swipe's `start` and `end` in
 pixels, and a launch argument (from `-e` it is always text, never a number). For those, use `fill`: each line of

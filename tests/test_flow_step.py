@@ -210,6 +210,22 @@ def test_launch_default_only_changes_for_a_journey_with_only_flows(flows):
     assert journey(flows, f, {"see": "Hi"}).journeys["buy"].launch
     assert journey(flows, f, start={"launch": True}).journeys["buy"].launch
     assert journey(flows, f, start={"clear_state": True}).journeys["buy"].launch
+    h = {"hook": "note"}
+    for steps in [(h, f), (f, h), (h,)]:  # with a hook, Journeys starts the app unless told not to
+        assert journey(flows, *steps).journeys["buy"].launch, steps
+    j = journey(flows, h, f, start={"launch": False}).journeys["buy"]
+    assert not j.launch and not j.auto
+
+
+def test_a_hook_then_a_flow_with_launch_false_runs_in_that_order_and_starts_nothing(flows, tmp_path, monkeypatch):
+    (flows / "hooks" / "note.sh").write_text(f'#!/bin/sh\necho "hook $JOURNEYS_SERIAL $JOURNEYS_APP" >> {tmp_path}/order\n')
+    pack = journey(flows, {"hook": "note"}, {"flow": "team/buy.yaml"}, start={"launch": False})  # a new install first
+    assert pack.errors == []
+    d, _ = maestro(tmp_path, monkeypatch, f'echo "maestro $*" >> {tmp_path}/order')
+    out, _, _ = run(pack, d, tmp_path, serial="S1")
+    assert out.status == "passed" and out.start == "none", out.message
+    assert (tmp_path / "order").read_text().splitlines() == [
+        f"hook S1 {pack.app}", f"maestro --device S1 test {pack.root / 'team' / 'buy.yaml'}"]
 
 
 @pytest.mark.parametrize("tool", ["maestro", "appium"])
