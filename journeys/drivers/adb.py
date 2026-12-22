@@ -97,7 +97,7 @@ class AdbDriver(Driver):
         if p.returncode != 0:
             raise DriverError(f"the {buffer} log could not be read: {p.stderr.decode(errors='replace').strip()[:200]}")
         rows = []
-        for ln in p.stdout.decode(errors="replace").splitlines():
+        for ln in p.stdout.decode(errors="replace").replace("\r\n", "\n").split("\n"):  # never other line breaks
             if m := _STAMP.match(ln):
                 rows.append((float(m.group(1)), ln))
             elif ln.strip() and not ln.startswith("--------- "):  # a log that cannot be read is no proof of no crash
@@ -113,7 +113,7 @@ class AdbDriver(Driver):
             if s := _START.search(ln):  # all of the log: the helper may have started before the journey
                 f = [x.strip() for x in s.group(1).split(",")]
                 if len(f) >= 6 and f[5].strip("{} ").split("/")[0] in packages and f[3].split(":")[0] not in packages:
-                    helpers.add(f[3])  # shortcut: a start record the log cut is not read; its helper's crash is missed
+                    helpers.add((f[1], f[3]))  # shortcut: a start record the log cut is not read; its crash is missed
                 continue
             m = _EVENT.search(ln) if t >= since else None
             if not m:
@@ -138,7 +138,8 @@ class AdbDriver(Driver):
                     raise  # a helper may have crashed: cannot tell
                 error = e
         for t, ln in crash:  # a Java crash names its process, a native one its dump: `>>> name <<<`
-            name = next((h for h in helpers if f"Process: {h}, PID:" in ln or f">>> {h} <<<" in ln), None)
+            name = next((h for pid, h in helpers if re.search(rf"Process: {re.escape(h)}, PID: {pid}$", ln.rstrip())
+                         or f">>> {h} <<<" in ln and re.search(rf"\bpid: {pid},", ln)), None)  # its name and its pid
             if name:  # the record: the lines of that process at that very time
                 key = (_pid(ln), ln.split()[0])
                 hits.append(f"crash of the app's helper process {name}, no am_crash")

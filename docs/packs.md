@@ -257,7 +257,7 @@ own. Journeys learns its name from the events log's `am_proc_start` record (the 
 crash log line that names it (`Process: <helper>,` or `>>> <helper> <<<`) is the app's crash, with the lines of
 that process at that time. Not seen: a helper that started before the events log's oldest line, a start record the
 log cut, and a helper crash whose lines the phone dropped from the crash log.
-When the phone has dropped an app process's lines from the crash log after an `am_crash`, the stack comes from the
+When the phone has dropped an app process's lines from the crash log after an `am_crash` or `am_anr`, the stack comes from the
 phone's dropbox (`dumpsys dropbox --print`, read-only): only an entry with that process id and process name,
 written since the journey started.
 

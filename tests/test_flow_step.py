@@ -516,6 +516,25 @@ def test_a_helper_record_is_only_its_own_lines(tmp_path):
     assert "helper.Frame" in log and "their.Secret" not in log
 
 
+def test_another_apps_helper_of_the_same_name_is_not_the_apps(tmp_path):
+    name = "com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0"
+    events = started(500, name, f"{APP}/x.S0:0") + started(700, name, "com.other/x.S0:0")
+    crash = (f"1700000001.000 700 700 E AndroidRuntime: Process: {name}, PID: 700\n"
+             "1700000001.000 700 700 E AndroidRuntime: their secret\n"
+             f"1700000002.000 31000 31000 F DEBUG   : pid: 7000, tid: 7000, name: x  >>> {name} <<<\n")
+    d, _ = lava(tmp_path, events, crash)
+    assert d.app_errors(1700000000.0, {APP}) == ""
+
+
+@pytest.mark.parametrize("odd", ["\r", "\x0b", "\x0c", "\x1c", "\x85", "\u2028"])
+def test_a_control_character_in_a_message_keeps_the_row_whole(tmp_path, odd):
+    other = f"1600000001.000  1  1 I am_wtf: [0,a{odd}b]\n"  # another app's line, before the start
+    d, _ = lava(tmp_path, other + f"1700000001.000  990  1 I am_crash: [3677,0,{APP},0,E,bad{odd}header,A.java,1]\n")
+    assert "am_crash" in d.app_errors(1700000000.0, {APP})
+    d, _ = lava(tmp_path, other)
+    assert d.app_errors(1700000000.0, {APP}) == ""
+
+
 def test_a_native_helper_crash_is_found_by_its_dump(tmp_path):
     crash = (f"1700000003.000 31000 31000 F DEBUG   : pid: 29693, tid: 29693, name: ervice1  >>> {HELPER} <<<\n"
              "1700000003.000 31000 31000 F DEBUG   : signal 5 (SIGTRAP)\n")
