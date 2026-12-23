@@ -217,9 +217,12 @@ def test_fill_points_are_unsupported_on_the_simulator(tmp_path):
     assert not r.ok and r.message.startswith("UNSUPPORTED")
 
 
-def test_the_cli_needs_an_apk(tmp_path):
+def test_the_cli_needs_an_apk(tmp_path, monkeypatch):
     from journeys.cli import make_driver
     from journeys.results import Store
+
+    # the --apk check comes after the PATH check: pretend apksim is installed, so this runs anywhere
+    monkeypatch.setattr("journeys.cli.availability", lambda only=None: {"apksim": None})
 
     class Args:
         apk = None
